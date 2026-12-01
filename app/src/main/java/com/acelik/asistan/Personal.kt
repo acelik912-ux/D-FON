@@ -68,7 +68,7 @@ object Notes {
 /** Rehberden arama ve mesaj. Rehber telefonda okunur, dışarı gönderilmez. */
 class ContactTools(private val activity: Activity) {
 
-    data class Contact(val name: String, val number: String)
+    data class Contact(val name: String, val number: String, val label: String = "")
 
     fun hasContacts() = activity.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
     private fun hasCall() = activity.checkSelfPermission(Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
@@ -84,18 +84,21 @@ class ContactTools(private val activity: Activity) {
     private fun load(): List<Contact> {
         if (!hasContacts()) return emptyList()
         val out = LinkedHashMap<String, Contact>()
-        val cols = arrayOf(
-            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
-            ContactsContract.CommonDataKinds.Phone.NUMBER,
-            ContactsContract.CommonDataKinds.Phone.TYPE
-        )
-        activity.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, cols, null, null, null)?.use { cur ->
+        activity.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, cols, null, null,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)?.use { cur ->
             while (cur.moveToNext()) {
                 val name = cur.getString(0) ?: continue
                 val num = cur.getString(1) ?: continue
-                val mobile = cur.getInt(2) == ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
-                // Her kişi için bir numara: cep varsa cep
-                if (!out.containsKey(name) || mobile) out[name] = Contact(name, num)
+                val label = when (cur.getInt(2)) {
+                    ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE -> "Cep"
+                    ContactsContract.CommonDataKinds.Phone.TYPE_HOME -> "Ev"
+                    ContactsContract.CommonDataKinds.Phone.TYPE_WORK -> "İş"
+                    else -> "Diğer"
+                }
+                // Kişinin tüm numaraları (aynı numara iki kez yazılmışsa bir kez)
+                var key = num.filter { it.isDigit() }.takeLast(10)
+                if (key.isEmpty()) key = num
+                out.putIfAbsent("$name|$key", Contact(name, num, label))
             }
         }
         return out.values.toList()
@@ -186,8 +189,8 @@ class ContactTools(private val activity: Activity) {
     fun choose(list: List<Contact>, then: (Contact) -> Unit) {
         activity.onMain {
             AlertDialog.Builder(activity)
-                .setTitle("Hangisi?")
-                .setItems(list.map { "${it.name}  ${it.number}" }.toTypedArray()) { _, w -> Thread { then(list[w]) }.start() }
+                .setTitle(if (list.map { it.name }.distinct().size == 1) "📞 ${list[0].name} · hangi numara?" else "📞 Hangisini arayayım?")
+                .setItems(list.map { "${it.name}\n${if (it.label.isNotEmpty()) it.label + "  " else ""}${it.number}" }.toTypedArray()) { _, w -> Thread { then(list[w]) }.start() }
                 .setNegativeButton("Vazgeç", null)
                 .show()
         }

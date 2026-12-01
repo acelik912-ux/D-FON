@@ -135,6 +135,11 @@ class MainActivity : Activity() {
                 if (background) moveTaskToBack(true)
             }
         }
+        if (i.action == Intent.ACTION_ASSIST || i.action == Intent.ACTION_VOICE_COMMAND) {
+            // Yan tuşa basılı tutularak açıldı: hemen dinlemeye başla
+            i.action = Intent.ACTION_MAIN
+            window.decorView.postDelayed({ if (!isFinishing && !busy) startVoice() }, 350)
+        }
         if (i.getBooleanExtra(EXTRA_TILE_WAKE, false)) {
             i.removeExtra(EXTRA_TILE_WAKE)
             if (!WakeService.isEnabled(this)) toggleWake()

@@ -358,7 +358,8 @@ class CommandEngine(
     private fun pickContact(ct: ContactTools, hits: List<ContactTools.Contact>, action: (ContactTools.Contact) -> String): String {
         if (hits.size == 1) return action(hits[0])
         ct.choose(hits) { action(it) }
-        return "📇 Birden fazla kişi buldum, hangisi olduğunu seç."
+        return if (hits.map { it.name }.distinct().size == 1) "📇 ${hits[0].name} için birden fazla numara var, hangisini seç."
+        else "📇 Birden fazla kişi buldum, hangisi olduğunu seç."
     }
 
     // ---------------- namaz vakitleri ----------------
