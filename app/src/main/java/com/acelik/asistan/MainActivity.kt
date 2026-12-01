@@ -1782,22 +1782,42 @@ class MainActivity : Activity() {
         }
         Speaker.stop()
         try {
-            recognizer?.destroy()
+            try { recognizer?.destroy() } catch (_: Exception) {}
             recognizer = Voice.create(this).also {
                 it.setRecognitionListener(voiceListener)
                 it.startListening(Voice.intent(true))
             }
             setVoiceUi(true, "Dinliyorum…")
+            armVoiceWatchdog()
         } catch (e: Exception) {
+            Diag.log(this, "mikrofon", "başlatılamadı: ${e.message}")
             setVoiceUi(false, null)
             startVoicePopup()
         }
     }
 
-    private fun stopVoice(hint: String?) {
+    /** Ses tanıma bazen hiç cevap vermeden takılıyor; o zaman düğme "Dinliyorum"da donup kalıyordu. */
+    private val voiceWatchdog = Runnable {
         if (voiceOn) {
-            try { recognizer?.cancel() } catch (_: Exception) {}
+            Diag.log(this, "mikrofon", "ses tanıma cevap vermedi, sıfırlandı")
+            resetRecognizer()
+            setVoiceUi(false, "Mikrofon takıldı, sıfırladım. Tekrar dokun ve söyle.")
         }
+    }
+    private fun armVoiceWatchdog() {
+        micBtn.removeCallbacks(voiceWatchdog)
+        micBtn.postDelayed(voiceWatchdog, 15_000L)
+    }
+    private fun resetRecognizer() {
+        micBtn.removeCallbacks(voiceWatchdog)
+        try { recognizer?.cancel() } catch (_: Exception) {}
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+    }
+    private var busyRetry = 0
+
+    private fun stopVoice(hint: String?) {
+        if (voiceOn) resetRecognizer()
         setVoiceUi(false, hint)
     }
 
@@ -1813,7 +1833,7 @@ class MainActivity : Activity() {
 
     private val voiceListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {}
-        override fun onBeginningOfSpeech() {}
+        override fun onBeginningOfSpeech() { armVoiceWatchdog() }
         override fun onRmsChanged(rmsdB: Float) {
             if (!voiceOn) return
             val s = 1f + rmsdB.coerceIn(0f, 10f) / 30f
@@ -1829,6 +1849,8 @@ class MainActivity : Activity() {
             if (voiceOn && !p.isNullOrBlank()) micHint.text = p
         }
         override fun onResults(results: Bundle?) {
+            micBtn.removeCallbacks(voiceWatchdog)
+            busyRetry = 0
             val said = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             setVoiceUi(false, null)
             if (!said.isNullOrBlank()) {
@@ -1839,7 +1861,17 @@ class MainActivity : Activity() {
         }
         override fun onError(error: Int) {
             if (!voiceOn) return
+            micBtn.removeCallbacks(voiceWatchdog)
             setVoiceUi(false, null)
+            Diag.log(this@MainActivity, "mikrofon", "hata $error")
+            // Meşgul / istemci hatası: tanıyıcıyı tamamen kapatıp bir kez yeniden dene
+            if ((error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) && busyRetry < 1) {
+                busyRetry++
+                resetRecognizer()
+                micBtn.postDelayed({ if (!isFinishing) startVoice() }, 700)
+                return
+            }
+            busyRetry = 0
             if (Voice.languageError(error)) {
                 startVoice()
                 return
