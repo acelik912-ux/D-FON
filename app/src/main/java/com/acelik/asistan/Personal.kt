@@ -84,6 +84,11 @@ class ContactTools(private val activity: Activity) {
     private fun load(): List<Contact> {
         if (!hasContacts()) return emptyList()
         val out = LinkedHashMap<String, Contact>()
+        val cols = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+            ContactsContract.CommonDataKinds.Phone.TYPE
+        )
         activity.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, cols, null, null,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)?.use { cur ->
             while (cur.moveToNext()) {
