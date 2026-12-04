@@ -102,6 +102,7 @@ class AppLockService : AccessibilityService() {
     private var sessionStart = 0L
     /** Bu ekran açıklığında D-FON'dan açılmış kilitli uygulamalar → son görülme zamanı */
     private val opened = HashMap<String, Long>()
+    private val GRACE_MS = 10_000L
     private var lastReal: String? = null
 
     private fun resumeCount() {
@@ -123,6 +124,8 @@ class AppLockService : AccessibilityService() {
 
     private fun endSession() {
         pauseCount()
+        // Uygulamadan çıkıldığı an: 10 sn içinde geri dönülürse kilit sormaz
+        session?.let { opened[it] = System.currentTimeMillis() }
         session = null
     }
 
@@ -292,10 +295,10 @@ class AppLockService : AccessibilityService() {
         if (isRealApp(pkg)) { if (pkg != session) endSession(); lastReal = pkg }
         if (!AppLock.isLocked(this, pkg)) return
         if (session == pkg) { opened[pkg] = now; return }
-        // D-FON'dan açılmış uygulamalar arasında geçiş (son uygulamalar, geri tuşu) ekran kapanana kadar serbest;
+        // D-FON'dan açılmış bir uygulamadan çıkıldıktan sonra 10 sn içinde geri dönmek serbest;
         // açık bir uygulamadan gelen bağlantı da (ör. Chrome → Play Store) diğer kilitli uygulamayı açabilir.
-        val inSession = opened[pkg]?.let { now - it < 30 * 60_000L } == true
-        val handoff = prev != null && prev != pkg && opened.containsKey(prev)
+        val inSession = opened[pkg]?.let { now - it < GRACE_MS } == true
+        val handoff = prev != null && prev != pkg && opened[prev]?.let { now - it < GRACE_MS } == true
         if (AppLock.takePass(this, pkg) || inSession || handoff) {
             opened[pkg] = now
             if (Guard.limit(this, pkg) > 0 && Guard.remainingMs(this, pkg) <= 0) {
