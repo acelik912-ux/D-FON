@@ -69,7 +69,7 @@ class AppLockService : AccessibilityService() {
     private val screen = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
-                Intent.ACTION_SCREEN_OFF -> pauseCount()
+                Intent.ACTION_SCREEN_OFF -> { pauseCount(); opened.clear() }
                 Intent.ACTION_USER_PRESENT -> resumeCount()
             }
         }
@@ -100,6 +100,9 @@ class AppLockService : AccessibilityService() {
     // ---------------- günlük süre sınırı ----------------
 
     private var sessionStart = 0L
+    /** Bu ekran açıklığında D-FON'dan açılmış kilitli uygulamalar → son görülme zamanı */
+    private val opened = HashMap<String, Long>()
+    private var lastReal: String? = null
 
     private fun resumeCount() {
         val p = session ?: return
@@ -284,10 +287,17 @@ class AppLockService : AccessibilityService() {
 
         // Başka bir uygulamaya (ana ekran dahil) geçildiyse oturum biter.
         // İzin penceresi gibi simgesi olmayan sistem ekranları oturumu bozmaz.
-        if (pkg != session && isRealApp(pkg)) endSession()
+        val now = System.currentTimeMillis()
+        val prev = lastReal
+        if (isRealApp(pkg)) { if (pkg != session) endSession(); lastReal = pkg }
         if (!AppLock.isLocked(this, pkg)) return
-        if (session == pkg) return
-        if (AppLock.takePass(this, pkg)) {
+        if (session == pkg) { opened[pkg] = now; return }
+        // D-FON'dan açılmış uygulamalar arasında geçiş (son uygulamalar, geri tuşu) ekran kapanana kadar serbest;
+        // açık bir uygulamadan gelen bağlantı da (ör. Chrome → Play Store) diğer kilitli uygulamayı açabilir.
+        val inSession = opened[pkg]?.let { now - it < 30 * 60_000L } == true
+        val handoff = prev != null && prev != pkg && opened.containsKey(prev)
+        if (AppLock.takePass(this, pkg) || inSession || handoff) {
+            opened[pkg] = now
             if (Guard.limit(this, pkg) > 0 && Guard.remainingMs(this, pkg) <= 0) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 say("⏳ ${appName(pkg)} için bugünkü süre doldu.")
