@@ -164,6 +164,12 @@
             android:name=".RoutineReceiver"
             android:exported="false" />
 
+        <activity
+            android:name=".WeatherMonthActivity"
+            android:exported="false"
+            android:label="30 günlük hava"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
         <!-- Ana ekran hava durumu kutucuğu -->
         <receiver
             android:name=".WeatherWidget"

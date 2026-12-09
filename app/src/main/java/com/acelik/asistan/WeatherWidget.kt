@@ -69,6 +69,61 @@ class WeatherWidget : AppWidgetProvider() {
             else -> Kind("Bulutlu", "☁️", R.drawable.hava_kapali, R.drawable.hava_gece)
         }
 
+        data class Day(val date: String, val code: Int?, val max: Double, val min: Double, val rain: Int?, val mm: Double?, val longRange: Boolean)
+
+        private fun get(u: String): JSONObject? {
+            val con = URL(u).openConnection() as HttpURLConnection
+            con.connectTimeout = 12_000; con.readTimeout = 15_000
+            return try { if (con.responseCode != 200) null else JSONObject(con.inputStream.bufferedReader().readText()) }
+            finally { con.disconnect() }
+        }
+
+        /** Değişken adıyla başlayan tüm sütunların (topluluk üyeleri) ortalaması */
+        private fun avg(daily: JSONObject, name: String, i: Int): Double? {
+            var sum = 0.0; var n = 0
+            val it = daily.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                if (k == name || k.startsWith(name + "_")) {
+                    val a = daily.optJSONArray(k) ?: continue
+                    if (i < a.length() && !a.isNull(i)) { sum += a.optDouble(i); n++ }
+                }
+            }
+            return if (n > 0) sum / n else null
+        }
+
+        /** 30 günlük: ilk 16 gün normal tahmin, sonrası uzun vadeli (mevsimsel) eğilim. Ağ işlemi, arka planda çağır. */
+        fun fetchMonth(c: Context): List<Day> {
+            if (!Prayer.hasLocation(c)) return emptyList()
+            val ll = "latitude=%.3f&longitude=%.3f".format(Locale.US, Prayer.lat(c), Prayer.lon(c))
+            val out = ArrayList<Day>()
+            get("https://api.open-meteo.com/v1/forecast?$ll&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum&timezone=auto&forecast_days=16")
+                ?.getJSONObject("daily")?.let { d ->
+                    val t = d.getJSONArray("time")
+                    for (i in 0 until t.length()) out.add(Day(t.getString(i), d.getJSONArray("weather_code").optInt(i),
+                        d.getJSONArray("temperature_2m_max").optDouble(i), d.getJSONArray("temperature_2m_min").optDouble(i),
+                        d.optJSONArray("precipitation_probability_max")?.let { a -> if (a.isNull(i)) null else a.optInt(i) },
+                        d.optJSONArray("precipitation_sum")?.optDouble(i), false))
+                }
+            val have = out.map { it.date }.toHashSet()
+            try {
+                val sj = get("https://seasonal-api.open-meteo.com/v1/seasonal?$ll&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&models=ecmwf_seasonal_ensemble_mean_seamless&timezone=auto&forecast_days=35")
+                    ?: get("https://seasonal-api.open-meteo.com/v1/seasonal?$ll&daily=temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=auto&forecast_days=35")
+                sj?.getJSONObject("daily")?.let { d ->
+                    val t = d.getJSONArray("time")
+                    for (i in 0 until t.length()) {
+                        if (out.size >= 30) break
+                        val date = t.getString(i).take(10)
+                        if (date in have || (out.isNotEmpty() && date <= out.last().date)) continue
+                        val mx = avg(d, "temperature_2m_max", i) ?: continue
+                        val mn = avg(d, "temperature_2m_min", i) ?: continue
+                        out.add(Day(date, null, mx, mn, null, avg(d, "precipitation_sum", i), true))
+                    }
+                }
+            } catch (e: Exception) { Diag.log(c, "hava", "uzun vadeli tahmin alınamadı: ${e.message}") }
+            return out.take(30)
+        }
+
         private fun nightIcon(k: Kind): String = when (k.icon) { "☀️", "🌤️" -> "🌙"; "⛅" -> "☁️"; else -> k.icon }
 
         private fun fetch(c: Context): JSONObject? {
@@ -107,7 +162,9 @@ class WeatherWidget : AppWidgetProvider() {
 
         private fun draw(c: Context, m: AppWidgetManager, id: Int, j: JSONObject?, err: String?) {
             val v = RemoteViews(c.packageName, R.layout.widget_weather)
-            val tap = PendingIntent.getBroadcast(c, 31, Intent(c, WeatherWidget::class.java).setAction(ACTION_REFRESH),
+            // Dokununca 30 günlük hava durumu ekranı açılır (orada yenile düğmesi de var)
+            val tap = PendingIntent.getActivity(c, 31, Intent(c, WeatherMonthActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             v.setOnClickPendingIntent(R.id.h_root, tap)
 
