@@ -39,6 +39,8 @@ class WeatherWidget : AppWidgetProvider() {
         }.start()
     }
 
+    data class Day(val date: String, val code: Int?, val max: Double, val min: Double, val rain: Int?, val mm: Double?, val longRange: Boolean)
+
     data class Kind(val text: String, val icon: String, val day: Int, val night: Int)
 
     companion object {
@@ -69,7 +71,6 @@ class WeatherWidget : AppWidgetProvider() {
             else -> Kind("Bulutlu", "☁️", R.drawable.hava_kapali, R.drawable.hava_gece)
         }
 
-        data class Day(val date: String, val code: Int?, val max: Double, val min: Double, val rain: Int?, val mm: Double?, val longRange: Boolean)
 
         private fun get(u: String): JSONObject? {
             val con = URL(u).openConnection() as HttpURLConnection
