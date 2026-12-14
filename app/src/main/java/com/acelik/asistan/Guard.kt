@@ -225,11 +225,52 @@ object Guard {
         return if (m <= 0) "süre doldu" else "$m dk kaldı"
     }
 
+    // ---------------- tek seferde kullanım (oturum) süresi ----------------
+    // Kilitli bir uygulama toplam X dakika açık kalınca kapanır; yeniden açmak şifre ister.
+    // 60 dk hiç kullanılmazsa sayaç sıfırlanır (gerçek bir ara verilmiş sayılır).
+
+    /** Tüm kilitli uygulamalar için tek seferde süre (dk); 0 = kapalı. Varsayılan 20. */
+    fun sessionMin(c: Context) = prefs(c).getInt("oturum_dk", 20)
+    fun setSessionMin(c: Context, m: Int) = prefs(c).edit().putInt("oturum_dk", m).apply()
+
+    private const val BREAK_MS = 60 * 60_000L
+
+    fun sessionUsedMs(c: Context, pkg: String): Long {
+        val p = prefs(c)
+        if (System.currentTimeMillis() - p.getLong("oturum_son_$pkg", 0) > BREAK_MS) return 0L
+        return p.getLong("oturum_kul_$pkg", 0L)
+    }
+
+    fun addSessionUsage(c: Context, pkg: String, ms: Long) {
+        if (ms <= 0) return
+        prefs(c).edit().putLong("oturum_kul_$pkg", sessionUsedMs(c, pkg) + ms)
+            .putLong("oturum_son_$pkg", System.currentTimeMillis()).apply()
+    }
+
+    fun sessionRemainingMs(c: Context, pkg: String): Long {
+        val m = sessionMin(c)
+        if (m <= 0) return Long.MAX_VALUE / 4
+        return m * 60_000L - sessionUsedMs(c, pkg)
+    }
+
+    /** Süre doldu, şifre bekleniyor mu? */
+    fun needPin(c: Context, pkg: String) = prefs(c).getBoolean("oturum_sifre_$pkg", false)
+
+    fun setNeedPin(c: Context, pkg: String, on: Boolean) {
+        val e = prefs(c).edit()
+        if (on) e.putBoolean("oturum_sifre_$pkg", true) else e.remove("oturum_sifre_$pkg")
+        // her iki durumda da yeni süre sıfırdan başlar
+        e.remove("oturum_kul_$pkg").remove("oturum_son_$pkg").apply()
+    }
+
     /** Sesle/yazıyla açma ve dosya gönderme için: uygulama şu an açılamıyorsa nedenini döner. */
     fun blockedReason(c: Context, pkg: String, name: String): String? {
         if (!AppLock.isLocked(c, pkg)) return null
         if (limit(c, pkg) > 0 && remainingMs(c, pkg) <= 0) {
             return "⏳ $name için bugünkü süre (${limit(c, pkg)} dk) doldu. Yarın yenilenir."
+        }
+        if (needPin(c, pkg)) {
+            return "⏱ $name için ${sessionMin(c)} dakikalık süre doldu. Açmak için D-FON'daki düğmesine dokunup şifreni gir."
         }
         if (hasPin(c) && !authed()) {
             return "🔒 $name şifreyle kilitli. Açmak için D-FON'daki düğmesine dokunup şifreni gir."

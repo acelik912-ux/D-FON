@@ -482,6 +482,7 @@ class MainActivity : Activity() {
             tile("⏰", "Hatırlatıcılar") { Reminders.show(this) { showResult(it) } },
             tile("🎓", "Öğret") { Aliases.show(this, engine.lastUnknown) { showResult(it) } },
             tile("🔑", "Kilit şifresi") { Guard.setup(this) { showResult(it); refreshSections() } },
+            tile("⏱", "Tek seferde süre") { sessionDialog() },
             tile("✅", "İzinli uygulamalar") { showAppPicker() },
             tile("🔐", "İzinler") { showPermissions() },
             tile("🎨", "Widget teması") { showWidgetStyle() },
@@ -663,7 +664,42 @@ class MainActivity : Activity() {
                 .show()
             return
         }
+        if (Guard.needPin(this, app.pkg)) {
+            if (!Guard.hasPin(this)) {
+                // Şifre yoksa sorulacak bir şey de yok: süreyi yeniden başlat ama uyar
+                Guard.setNeedPin(this, app.pkg, false)
+                showResult(files.openApp(app) + "\n\n⚠ ${Guard.sessionMin(this)} dk sınırı şifresiz işe yaramaz. D-FON bölümünden 🔑 Kilit şifresi belirle.")
+                return
+            }
+            Guard.ask(this, "${app.label}: ${Guard.sessionMin(this)} dk doldu, şifre", force = true) {
+                Guard.setNeedPin(this, app.pkg, false)
+                showResult(files.openApp(app))
+            }
+            return
+        }
         Guard.ask(this, app.label) { showResult(files.openApp(app)) }
+    }
+
+    /** Kilitli uygulamaların tek seferde açık kalma süresi (hepsi için). */
+    private fun sessionDialog() {
+        val options = listOf(0, 10, 15, 20, 30, 45, 60)
+        val labels = options.map { if (it == 0) "Kapalı" else "$it dakika" }.toTypedArray()
+        Guard.ask(this, "Tek seferde süre", force = true) {
+            AlertDialog.Builder(this)
+                .setTitle("⏱ Kilitli uygulamalar tek seferde")
+                .setSingleChoiceItems(labels, options.indexOf(Guard.sessionMin(this)).coerceAtLeast(0)) { d, w ->
+                    Guard.setSessionMin(this, options[w])
+                    d.dismiss()
+                    showResult(
+                        if (options[w] == 0) "⏱ Tek seferde süre kapatıldı."
+                        else "⏱ Kilitli uygulamalar ${options[w]} dakika açık kalınca kendiliğinden kapanır; tekrar açmak için şifre gerekir. " +
+                            "1 saat hiç kullanılmazsa süre sıfırlanır." +
+                            (if (!Guard.hasPin(this)) "\n\n⚠ Önce D-FON bölümünden 🔑 Kilit şifresi belirle, yoksa şifre sorulamaz." else "")
+                    )
+                }
+                .setNegativeButton("Vazgeç", null)
+                .show()
+        }
     }
 
     private fun limitDialog(pkg: String) {
@@ -706,6 +742,7 @@ class MainActivity : Activity() {
             opts += (if (AppLock.isLocked(this, pkg)) "🔓 Kilidi kaldır (her yerden açılsın)"
             else "🔒 Sadece D-FON'dan açılsın") to { toggleLock(pkg) }
             opts += "⏳ Günlük süre sınırı" to { limitDialog(pkg) }
+            opts += "⏱ Tek seferde süre (${Guard.sessionMin(this).let { if (it == 0) "kapalı" else "$it dk" }})" to { sessionDialog() }
         }
         opts += "🗑 Butonu kaldır" to {
             val remove = {

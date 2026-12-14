@@ -107,17 +107,22 @@ class AppLockService : AccessibilityService() {
 
     private fun resumeCount() {
         val p = session ?: return
-        if (Guard.limit(this, p) <= 0 || sessionStart > 0) return
+        if (sessionStart > 0) return
+        val daily = if (Guard.limit(this, p) > 0) Guard.remainingMs(this, p) else Long.MAX_VALUE
+        val once = if (Guard.sessionMin(this) > 0) Guard.sessionRemainingMs(this, p) else Long.MAX_VALUE
+        if (daily == Long.MAX_VALUE && once == Long.MAX_VALUE) return
         sessionStart = System.currentTimeMillis()
         handler.removeCallbacks(limitHit)
-        handler.postDelayed(limitHit, Guard.remainingMs(this, p).coerceAtLeast(0))
+        handler.postDelayed(limitHit, minOf(daily, once).coerceAtLeast(0))
     }
 
     private fun pauseCount() {
         handler.removeCallbacks(limitHit)
         val p = session ?: return
         if (sessionStart > 0) {
-            Guard.addUsage(this, p, System.currentTimeMillis() - sessionStart)
+            val ms = System.currentTimeMillis() - sessionStart
+            Guard.addUsage(this, p, ms)
+            Guard.addSessionUsage(this, p, ms)
             sessionStart = 0
         }
     }
@@ -132,9 +137,16 @@ class AppLockService : AccessibilityService() {
     private fun onLimit() {
         val p = session ?: return
         endSession()
+        opened.remove(p)
         performGlobalAction(GLOBAL_ACTION_HOME)
-        say("⏳ ${appName(p)} için bugünkü süre doldu.")
-        Diag.log(this, "kilit", "Süre doldu: $p")
+        if (Guard.sessionMin(this) > 0 && Guard.sessionRemainingMs(this, p) <= 1000) {
+            Guard.setNeedPin(this, p, true)
+            say("⏱ ${appName(p)}: ${Guard.sessionMin(this)} dakika doldu, kapattım. Tekrar açmak için şifre gerekiyor.")
+            Diag.log(this, "kilit", "Oturum süresi doldu: $p")
+        } else {
+            say("⏳ ${appName(p)} için bugünkü süre doldu.")
+            Diag.log(this, "kilit", "Süre doldu: $p")
+        }
     }
 
     private fun appName(pkg: String) = try {
@@ -300,6 +312,11 @@ class AppLockService : AccessibilityService() {
         val inSession = opened[pkg]?.let { now - it < GRACE_MS } == true
         val handoff = prev != null && prev != pkg && opened[prev]?.let { now - it < GRACE_MS } == true
         if (AppLock.takePass(this, pkg) || inSession || handoff) {
+            if (Guard.needPin(this, pkg)) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                say("⏱ ${appName(pkg)}: süre doldu. D-FON'dan şifreyle aç.")
+                return
+            }
             opened[pkg] = now
             if (Guard.limit(this, pkg) > 0 && Guard.remainingMs(this, pkg) <= 0) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
