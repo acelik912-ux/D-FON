@@ -125,16 +125,21 @@ class WakeService : Service(), RecognitionListener {
         if (paused || idle || listening) return
         if (!screenOn() || locked()) { idle = true; return }
         try {
-            recognizer?.destroy()
-            recognizer = Voice.create(this).also {
-                it.setRecognitionListener(this)
-                it.startListening(Voice.intent(false))
-            }
+            // Tanıyıcıyı her seferinde baştan kurmak yavaş ve arada söyleneni kaçırıyordu; varsa yeniden kullan
+            val r = recognizer ?: Voice.create(this).also { it.setRecognitionListener(this); recognizer = it }
+            r.startListening(Voice.intent(true))
             listening = true
         } catch (e: Exception) {
             listening = false
-            schedule(5000)
+            try { recognizer?.destroy() } catch (_: Exception) {}
+            recognizer = null
+            schedule(3000)
         }
+    }
+
+    private fun resetRecognizer() {
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
     }
 
     private fun stopListening() {
@@ -143,7 +148,29 @@ class WakeService : Service(), RecognitionListener {
         try { recognizer?.cancel() } catch (_: Exception) {}
     }
 
+    /** Ara sonuçta yalnızca "bir iki üç fon" duyulduysa son sonucu beklemeden hemen aç. */
+    private var pendingWake = false
+    private val quickWake = Runnable {
+        pendingWake = false
+        if (!listening) return@Runnable
+        stopListening()
+        followUntil = System.currentTimeMillis() + FOLLOW_MS
+        wake("")
+    }
+
+    override fun onPartialResults(partialResults: Bundle?) {
+        val list = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return
+        val cmd = list.firstNotNullOfOrNull { Voice.wakeCommand(it) } ?: return
+        handler.removeCallbacks(quickWake)
+        pendingWake = true
+        // Ardından bir komut geliyorsa son sonucu bekle; yoksa 0,7 sn içinde başka söz gelmezse hemen uyan
+        if (cmd.isBlank()) handler.postDelayed(quickWake, 700)
+    }
+
     override fun onResults(results: Bundle?) {
+        handler.removeCallbacks(quickWake)
+        val hadWake = pendingWake
+        pendingWake = false
         listening = false
         errors = 0
         val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: emptyList<String>()
@@ -152,6 +179,8 @@ class WakeService : Service(), RecognitionListener {
             handleCommand(cmd)
             return
         }
+        // Ara sonuçta duyulmuştu ama son sonuçta kayboldu: yine de uyan
+        if (hadWake) { handleCommand(""); return }
         // Az önce bir komut verildiyse bir süre uyandırma sözü olmadan da dinle
         if (System.currentTimeMillis() < followUntil) {
             for (said in list) {
@@ -202,13 +231,16 @@ class WakeService : Service(), RecognitionListener {
             (reportMissing && ScreenControl.handle(this, cmd, true))
 
     override fun onError(error: Int) {
+        handler.removeCallbacks(quickWake)
         listening = false
-        if (Voice.languageError(error)) { schedule(300); return }
+        if (pendingWake) { pendingWake = false; handleCommand(""); return }
+        if (Voice.languageError(error)) { resetRecognizer(); schedule(300); return }
         when (error) {
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> schedule(150)
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> { setEnabled(this, false); stopSelf() }
             else -> {
                 errors++
+                resetRecognizer()
                 schedule(minOf(30_000L, 1000L * errors * errors))
             }
         }
@@ -273,7 +305,6 @@ class WakeService : Service(), RecognitionListener {
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
     override fun onEndOfSpeech() {}
-    override fun onPartialResults(partialResults: Bundle?) {}
     override fun onEvent(eventType: Int, params: Bundle?) {}
 
     companion object {

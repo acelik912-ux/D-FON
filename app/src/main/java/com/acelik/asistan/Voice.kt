@@ -22,6 +22,9 @@ object Voice {
 
     fun intent(partial: Boolean): Intent =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            // Konuşma bitince daha çabuk sonuç versin (bazı tanıyıcılar dikkate almaz)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 800L)
+            .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 600L)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
             .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
@@ -49,7 +52,7 @@ object Voice {
 
     // ---------------- "bir iki üç fon" ----------------
 
-    private val FON_WORDS = setOf("fon", "phone", "fone", "von", "fun", "fan", "ton")
+    private val FON_WORDS = setOf("fon", "phone", "fone", "von", "fun", "fan", "ton", "fön", "fon.", "foon", "phon", "fom", "fond", "won", "fonn")
 
     /**
      * Söylenen cümlede uyandırma sözü ("bir iki üç fon", "123 fon") var mı?
@@ -66,7 +69,8 @@ object Voice {
             val digits = before
                 .replace("bir", "1").replace("iki", "2").replace("uc", "3").replace("dort", "4")
             // "bir iki üç fon" ya da "bir iki üç dört fon"
-            if (digits.endsWith("123") || digits.endsWith("1234")) {
+            // "bir" bazen yutulur ("iki üç fon"); "23" ile biten de kabul
+            if (digits.endsWith("123") || digits.endsWith("1234") || digits.endsWith("23") || digits.endsWith("234")) {
                 return words.drop(i + 1).joinToString(" ").trim()
             }
         }
