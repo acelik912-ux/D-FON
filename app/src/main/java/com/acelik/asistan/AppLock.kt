@@ -139,6 +139,8 @@ class AppLockService : AccessibilityService() {
         endSession()
         opened.remove(p)
         performGlobalAction(GLOBAL_ACTION_HOME)
+        // YouTube gibi uygulamalar ana ekrana dönünce küçük ekranda oynamaya devam eder; onu da kapat
+        handler.postDelayed({ closePip(p) }, 900)
         if (Guard.sessionMin(this) > 0 && Guard.sessionRemainingMs(this, p) <= 1000) {
             Guard.setNeedPin(this, p, true)
             say("⏱ ${appName(p)}: ${Guard.sessionMin(this)} dakika doldu, kapattım. Tekrar açmak için şifre gerekiyor.")
@@ -173,6 +175,51 @@ class AppLockService : AccessibilityService() {
             GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 350)).build(),
             null, null
         )
+    }
+
+    // ---------------- küçük ekran (resim içinde resim) ----------------
+
+    /** Bu paketin küçük ekran (PiP) penceresi varsa ekrandaki yerini döner. */
+    private fun pipBounds(pkg: String?): android.graphics.Rect? {
+        if (android.os.Build.VERSION.SDK_INT < 26) return null
+        return try {
+            windows.firstOrNull { w ->
+                w.isInPictureInPictureMode && (pkg == null || w.root?.packageName?.toString() == pkg)
+            }?.let { w -> android.graphics.Rect().also { w.getBoundsInScreen(it) } }
+        } catch (e: Exception) { null }
+    }
+
+    /** Küçük ekranı kapatır: önce menüsündeki Kapat düğmesi, olmazsa aşağıdaki kapatma alanına sürükleme. */
+    private fun closePip(pkg: String, tries: Int = 0) {
+        val r = pipBounds(pkg) ?: return
+        if (tries > 3) { Diag.log(this, "kilit", "Küçük ekran kapatılamadı: $pkg"); return }
+        Diag.log(this, "kilit", "Küçük ekran kapatılıyor: $pkg")
+        // 1) Pencereye dokun → kontroller çıkar → "Kapat / Close / Dismiss" düğmesine bas
+        tap(r.exactCenterX(), r.exactCenterY())
+        handler.postDelayed({
+            var done = false
+            try {
+                for (w in windows) {
+                    val root = w.root ?: continue
+                    for (word in listOf("Kapat", "Close", "Dismiss", "Kapatın")) {
+                        val n = root.findAccessibilityNodeInfosByText(word).firstOrNull { it.isClickable || it.parent?.isClickable == true }
+                        if (n != null) { (if (n.isClickable) n else n.parent).performAction(AccessibilityNodeInfo.ACTION_CLICK); done = true; break }
+                    }
+                    if (done) break
+                }
+            } catch (ignored: Exception) {}
+            if (!done) {
+                // 2) Sürükleyip ekranın altındaki ✕ alanına bırak
+                val b = pipBounds(pkg)
+                if (b != null) {
+                    val m = resources.displayMetrics
+                    val path = Path().apply { moveTo(b.exactCenterX(), b.exactCenterY()); lineTo(m.widthPixels / 2f, m.heightPixels - m.density * 60) }
+                    dispatchGesture(GestureDescription.Builder()
+                        .addStroke(GestureDescription.StrokeDescription(path, 0, 900)).build(), null, null)
+                }
+            }
+            handler.postDelayed({ if (pipBounds(pkg) != null) closePip(pkg, tries + 1) }, 1500)
+        }, 700)
     }
 
     private fun tap(x: Float, y: Float): Boolean {
@@ -304,7 +351,11 @@ class AppLockService : AccessibilityService() {
         // İzin penceresi gibi simgesi olmayan sistem ekranları oturumu bozmaz.
         val now = System.currentTimeMillis()
         val prev = lastReal
-        if (isRealApp(pkg)) { if (pkg != session) endSession(); lastReal = pkg }
+        if (isRealApp(pkg)) {
+            // Kilitli uygulama küçük ekranda oynuyorsa süresi saymaya devam eder
+            if (pkg != session && !(session != null && pipBounds(session) != null)) endSession()
+            lastReal = pkg
+        }
         if (!AppLock.isLocked(this, pkg)) return
         if (session == pkg) { opened[pkg] = now; return }
         // D-FON'dan açılmış bir uygulamadan çıkıldıktan sonra 10 sn içinde geri dönmek serbest;
@@ -314,6 +365,7 @@ class AppLockService : AccessibilityService() {
         if (AppLock.takePass(this, pkg) || inSession || handoff) {
             if (Guard.needPin(this, pkg)) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
+                handler.postDelayed({ closePip(pkg) }, 900)
                 say("⏱ ${appName(pkg)}: süre doldu. D-FON'dan şifreyle aç.")
                 return
             }
@@ -323,6 +375,7 @@ class AppLockService : AccessibilityService() {
                 say("⏳ ${appName(pkg)} için bugünkü süre doldu.")
                 return
             }
+            if (session != null && session != pkg) endSession()
             session = pkg
             resumeCount()
             return
@@ -332,6 +385,7 @@ class AppLockService : AccessibilityService() {
 
     private fun block(pkg: String) {
         performGlobalAction(GLOBAL_ACTION_HOME)
+        handler.postDelayed({ closePip(pkg) }, 900)
         val now = System.currentTimeMillis()
         if (now - lastBlock > 2000) {
             lastBlock = now
