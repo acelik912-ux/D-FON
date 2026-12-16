@@ -1,0 +1,144 @@
+package com.acelik.asistan
+
+import android.app.admin.DeviceAdminReceiver
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+
+/**
+ * D-FON'un korunması:
+ *  - Silme koruması: cihaz yöneticisi olunca ana ekranda basılı tutup "Kaldır" çalışmaz;
+ *    kilit servisi de "D-FON'u kaldır" penceresini şifresiz açılırsa kapatır.
+ *  - Ayarlar kilidi: telefonun Ayarlar uygulaması kilitli uygulamalar listesine girer,
+ *    sadece D-FON'dan parmak izi/şifre ile açılır.
+ */
+object Protect {
+
+    const val SETTINGS_PKG = "com.android.settings"
+
+    /** Reklamdan ya da bağlantıdan açılıp kaçamak yolu olan mağaza ve tarayıcılar. */
+    val ESCAPE_PKGS = listOf(
+        "com.android.vending",               // Play Store
+        "com.sec.android.app.samsungapps",   // Galaxy Store
+        "com.android.chrome",                // Chrome
+        "com.sec.android.app.sbrowser",      // Samsung İnternet
+        "com.google.android.googlequicksearchbox", // Google
+    )
+
+    private fun prefs(c: Context) = c.getSharedPreferences("kilit", Context.MODE_PRIVATE)
+
+    // ---------------- silme koruması ----------------
+
+    fun admin(c: Context) = ComponentName(c, AdminReceiver::class.java)
+    private fun dpm(c: Context) = c.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+
+    fun adminActive(c: Context): Boolean = try { dpm(c).isAdminActive(admin(c)) } catch (e: Exception) { false }
+
+    fun adminIntent(c: Context): Intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+        .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin(c))
+        .putExtra(
+            DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+            "D-FON'un ana ekranda basılı tutularak silinmemesi için. D-FON hiçbir şeyi silmez, kilitlemez; " +
+                "sadece kendisini korur. Kaldırmak istediğinde D-FON → 🛡 Silme koruması → \"D-FON'u kaldır\" (şifreyle)."
+        )
+
+    fun removeAdmin(c: Context) {
+        try { dpm(c).removeActiveAdmin(admin(c)) } catch (ignored: Exception) {}
+    }
+
+    fun guardOn(c: Context) = prefs(c).getBoolean("silme_korumasi", false)
+    fun setGuard(c: Context, on: Boolean) = prefs(c).edit().putBoolean("silme_korumasi", on).apply()
+
+    /** Şifre girildikten sonra 2 dakika boyunca D-FON kaldırılabilir. */
+    fun allowUninstall(c: Context) = prefs(c).edit().putLong("kaldir_izin", System.currentTimeMillis()).apply()
+    fun uninstallAllowed(c: Context) = System.currentTimeMillis() - prefs(c).getLong("kaldir_izin", 0) < 120_000
+
+    // ---------------- ayarlar kilidi ----------------
+
+    fun settingsLocked(c: Context) = AppLock.isLocked(c, SETTINGS_PKG)
+
+    // ---------------- uygulama ne işe yarar ----------------
+
+    private val KNOWN = mapOf(
+        "com.google.android.youtube" to "▶️ YouTube: video izleme",
+        "com.google.android.apps.youtube.kids" to "🧒 YouTube Kids: çocuklar için video",
+        "com.google.android.apps.youtube.music" to "🎵 YouTube Music: müzik dinleme",
+        "com.whatsapp" to "💬 WhatsApp: mesaj, sesli ve görüntülü arama",
+        "com.whatsapp.w4b" to "💼 WhatsApp Business: işletme mesajlaşması",
+        "org.telegram.messenger" to "💬 Telegram: mesajlaşma",
+        "com.instagram.android" to "📸 Instagram: fotoğraf/video paylaşma",
+        "com.facebook.katana" to "👥 Facebook: sosyal ağ",
+        "com.facebook.orca" to "💬 Messenger: Facebook mesajları",
+        "com.twitter.android" to "🐦 X (Twitter): kısa paylaşımlar, haberler",
+        "com.zhiliaoapp.musically" to "🎵 TikTok: kısa videolar",
+        "com.ss.android.ugc.trill" to "🎵 TikTok: kısa videolar",
+        "com.snapchat.android" to "👻 Snapchat: fotoğraflı mesajlaşma",
+        "com.android.vending" to "🛒 Play Store: uygulama ve oyun indirme mağazası (reklamlar buraya götürür)",
+        "com.sec.android.app.samsungapps" to "🛒 Galaxy Store: Samsung uygulama mağazası",
+        "com.android.chrome" to "🌐 Chrome: internet tarayıcısı (bağlantılar burada açılır)",
+        "com.sec.android.app.sbrowser" to "🌐 Samsung İnternet: tarayıcı",
+        "com.google.android.googlequicksearchbox" to "🔎 Google: arama ve Asistan",
+        "com.android.settings" to "⚙️ Ayarlar: telefonun bütün ayarları (Wi-Fi, uygulamalar, kaldırma…)",
+        "com.google.android.gm" to "✉️ Gmail: e-posta",
+        "com.google.android.apps.maps" to "🗺 Haritalar: yol tarifi ve konum",
+        "com.google.android.apps.photos" to "🖼 Google Fotoğraflar: fotoğraf yedeği",
+        "com.google.android.apps.docs" to "📁 Drive: dosya saklama",
+        "com.google.android.calendar" to "📅 Google Takvim",
+        "com.sec.android.app.camera" to "📷 Kamera: fotoğraf ve video çekme",
+        "com.sec.android.gallery3d" to "🖼 Galeri: fotoğraf ve videolar",
+        "com.samsung.android.dialer" to "📞 Telefon: arama yapma",
+        "com.samsung.android.messaging" to "✉️ Mesajlar: SMS",
+        "com.samsung.android.app.contacts" to "👤 Rehber: kişiler",
+        "com.sec.android.app.clockpackage" to "⏰ Saat: alarm, sayaç, kronometre",
+        "com.samsung.android.calendar" to "📅 Takvim",
+        "com.sec.android.app.popupcalculator" to "🧮 Hesap makinesi",
+        "com.samsung.android.app.notes" to "📝 Samsung Notes: not alma",
+        "com.sec.android.app.myfiles" to "📂 Dosyalarım: telefondaki dosyalar",
+        "com.samsung.android.voc" to "🛠 Samsung Members: destek",
+        "com.samsung.android.lool" to "🧹 Cihaz bakımı: pil ve depolama",
+        "com.mojang.minecraftpe" to "🎮 Minecraft: blok inşa oyunu",
+        "com.roblox.client" to "🎮 Roblox: oyun platformu",
+        "com.spotify.music" to "🎵 Spotify: müzik",
+        "com.netflix.mediaclient" to "🎬 Netflix: dizi ve film",
+        "com.acelik.asistan" to "🤖 D-FON: senin asistanın",
+    )
+
+    /** Uygulamanın kısa tanımı: bilinen uygulamalar elle, diğerleri Android'in verdiği türe göre. */
+    fun describe(c: Context, pkg: String): String {
+        KNOWN[pkg]?.let { return it }
+        val cat = try { c.packageManager.getApplicationInfo(pkg, 0).category } catch (e: Exception) { -1 }
+        return when (cat) {
+            ApplicationInfo.CATEGORY_GAME -> "🎮 Oyun"
+            ApplicationInfo.CATEGORY_AUDIO -> "🎵 Müzik / ses"
+            ApplicationInfo.CATEGORY_VIDEO -> "🎬 Video izleme"
+            ApplicationInfo.CATEGORY_IMAGE -> "🖼 Fotoğraf / resim"
+            ApplicationInfo.CATEGORY_SOCIAL -> "💬 Sosyal ağ / mesajlaşma"
+            ApplicationInfo.CATEGORY_NEWS -> "📰 Haber / okuma"
+            ApplicationInfo.CATEGORY_MAPS -> "🗺 Harita / konum"
+            ApplicationInfo.CATEGORY_PRODUCTIVITY -> "📋 İş / verimlilik"
+            8 -> "♿ Erişilebilirlik"
+            else -> "📱 Telefona yüklü bir uygulama"
+        }
+    }
+
+    /** Kilit durumu ve bugünkü kullanım (basılı tutunca gösterilir). */
+    fun status(c: Context, pkg: String): String = buildString {
+        if (!AppLock.isLocked(c, pkg)) {
+            append("🔓 Her yerden açılabilir")
+            return@buildString
+        }
+        append("🔒 Sadece D-FON'dan açılır")
+        val used = Guard.usedMs(c, pkg) / 60_000
+        val lim = Guard.limit(c, pkg)
+        append("\n⏳ Bugün: $used dk")
+        if (lim > 0) append(" / $lim dk")
+    }
+}
+
+/** Cihaz yöneticisi: açıkken D-FON ana ekrandan basılı tutularak silinemez. */
+class AdminReceiver : DeviceAdminReceiver() {
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
+        "Bunu kapatırsan D-FON silinebilir. D-FON'u kaldırmak için: D-FON → 🛡 Silme koruması → \"D-FON'u kaldır\" (şifreyle)."
+}

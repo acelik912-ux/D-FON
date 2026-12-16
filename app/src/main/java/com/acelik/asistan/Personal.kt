@@ -164,7 +164,6 @@ class ContactTools(private val activity: Activity) {
 
     /** WhatsApp sohbetini mesaj yazılı halde açar; göndermek için gönder tuşuna basılır. */
     fun whatsapp(c: Contact, body: String): String {
-        Guard.blockedReason(activity, WHATSAPP, "WhatsApp")?.let { return it }
         var d = c.number.filter { it.isDigit() }
         when {
             c.number.trim().startsWith("+") -> {}
@@ -174,6 +173,7 @@ class ContactTools(private val activity: Activity) {
         }
         val url = "https://wa.me/$d" + if (body.isNotBlank()) "?text=" + java.net.URLEncoder.encode(body, "UTF-8") else ""
         val i = Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(WHATSAPP)
+        Guard.lockedGate(activity, WHATSAPP, "WhatsApp") { activity.startActivity(i) }?.let { return it }
         return try {
             AppLock.allow(activity, WHATSAPP)
             activity.onMain { activity.startActivity(i) }

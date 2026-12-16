@@ -263,6 +263,32 @@ object Guard {
         e.remove("oturum_kul_$pkg").remove("oturum_son_$pkg").apply()
     }
 
+    /**
+     * Kilitli uygulama düğmeye dokunmadan (sesle, yazıyla, dosya/mesaj göndererek) açılmak istenince:
+     * şifre varsa her seferinde parmak izi/şifre sorar, doğruysa go() çalışır; şifre yoksa hiç açmaz.
+     * Uygulama kilitli değilse null döner (çağıran normal yoldan devam eder).
+     */
+    fun lockedGate(a: Activity, pkg: String, name: String, go: () -> Unit): String? {
+        if (!AppLock.isLocked(a, pkg)) return null
+        if (!hasPin(a)) {
+            return "🔒 $name kilitli: sesle ya da yazarak açılmaz, D-FON'daki düğmesine dokun.\n" +
+                "(Sesle parmak iziyle açabilmek için 🛠 D-FON → 🔑 Kilit şifresi belirle.)"
+        }
+        a.runOnUiThread {
+            ask(a, "$name kilitli — açmak için", force = true) {
+                setNeedPin(a, pkg, false)
+                val r = blockedReason(a, pkg, name)
+                if (r != null) {
+                    Toast.makeText(a, r, Toast.LENGTH_LONG).show()
+                } else {
+                    AppLock.allow(a, pkg)
+                    try { go() } catch (e: Exception) { Toast.makeText(a, "$name açılamadı.", Toast.LENGTH_SHORT).show() }
+                }
+            }
+        }
+        return "🔒 $name kilitli: parmak izi ya da şifre istiyorum."
+    }
+
     /** Sesle/yazıyla açma ve dosya gönderme için: uygulama şu an açılamıyorsa nedenini döner. */
     fun blockedReason(c: Context, pkg: String, name: String): String? {
         if (!AppLock.isLocked(c, pkg)) return null

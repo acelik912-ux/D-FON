@@ -123,6 +123,11 @@ class CommandEngine(
 
     /** Asıl komut çözücü; anlaşılmazsa null. */
     private fun core(text: String, t: String): List<String>? {
+        if (has(t, "hesap makine", "hesap makina")) {
+            onUi?.invoke("hesap")
+            return listOf("🧮 Hesap makinesi açılıyor.")
+        }
+        Calc.speech(text)?.let { return listOf(it) }
         routineCommand(t)?.let { return it }
         reminderCommand(text, t)?.let { return listOf(it) }
         notesCommand(text, t)?.let { return listOf(it) }
@@ -963,6 +968,8 @@ Neler yapabilirim (hepsi internetsiz, telefonunda):
 🖐 Sesle başka uygulamayı kullan ("👂 Uyandırma" ve "D-FON Uygulama Kilidi ve Sesli Kontrol" açıkken): "Bir iki üç fon, YouTube'u aç" → sonra 25 sn boyunca sözü tekrar etmeden: "aşağı kaydır", "yukarı kaydır", "Abonelikler'e dokun", "neler var", "ekranı oku", "yaz ninni", "geri", "ana ekran", "tamam" (dinlemeyi bitirir).
 🎤 Ortadaki büyük mikrofona dokunup söyle. "👂 Uyandırma"yı açarsan ekran açıkken "Bir iki üç fon" demen yeter; arkasından komutu da söyleyebilirsin: "Bir iki üç fon, feneri aç".
 🔊 Okuma: "PDF'i oku", "Word'ü oku", "dosyayı oku", "oku: metin…", "ekrandaki yazıyı oku", "dur" (susar). Başka bir uygulamada yazı seçip menüden "D-FON ile oku" da diyebilirsin.
+🧮 Hesap: "125 çarpı 4 kaç eder", "1500 bölü 12", "250'nin yüzde 20'si", "hesap makinesi"
+🔒 Kilit: kilitli uygulamalar sesle/yazıyla açılmaz; şifre varsa parmak izi sorulur. Reklam ya da bağlantı da kilitli uygulamayı (Play Store, Chrome…) açamaz.
 🌐 İnternet (tarayıcıda açılır): "hava durumu ara", "YouTube'da Kuran tilaveti izle", "Vikipedi'de Osmanlı ara", "trt.net.tr"
 
 Birden fazla komutu "ve" ile birleştirebilirsin: "parlaklık 20 ve sessize al".

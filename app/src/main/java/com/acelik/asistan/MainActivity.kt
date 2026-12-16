@@ -98,6 +98,7 @@ class MainActivity : Activity() {
                 when (what) {
                     "kible" -> PrayerExtras.qibla(this)
                     "imsakiye" -> PrayerExtras.monthly(this)
+                    "hesap" -> openCalc()
                 }
             }
         }
@@ -144,6 +145,13 @@ class MainActivity : Activity() {
             // Yan tuşa basılı tutularak açıldı: hemen dinlemeye başla
             i.action = Intent.ACTION_MAIN
             window.decorView.postDelayed({ if (!isFinishing && !busy) startVoice() }, 350)
+        }
+        i.getStringExtra(EXTRA_LOCKED_OPEN)?.let { pkg ->
+            // Uyandırma sözüyle kilitli bir uygulama istendi: parmak izi/şifre sor
+            i.removeExtra(EXTRA_LOCKED_OPEN)
+            window.decorView.post {
+                if (!isFinishing) showResult(files.openApp(FileTools.App(appLabel(pkg), pkg)))
+            }
         }
         if (i.getBooleanExtra(EXTRA_TILE_WAKE, false)) {
             i.removeExtra(EXTRA_TILE_WAKE)
@@ -527,7 +535,10 @@ class MainActivity : Activity() {
         voiceReplyTile = tile("🔊", "Sesli cevap") { toggleVoiceReply() }
         updateVoiceReplyTile()
         col.addView(sectionTitle("🛠 D-FON", null))
+        wakeChip.setOnLongClickListener { showInfo("👂 Uyandırma", INFO_WAKE); true }
+        voiceReplyTile.setOnLongClickListener { showInfo("🔊 Sesli cevap", INFO_VOICE_REPLY); true }
         col.addView(grid(listOf(
+            tile("🧮", "Hesap makinesi") { openCalc() },
             tile("❓", "Yardım") { submit("Yardım", true) },
             tile("🕘", "Geçmiş") { showHistory() },
             wakeChip,
@@ -536,6 +547,9 @@ class MainActivity : Activity() {
             tile("⏰", "Hatırlatıcılar") { Reminders.show(this) { showResult(it) } },
             tile("🎓", "Öğret") { Aliases.show(this, engine.lastUnknown) { showResult(it) } },
             tile("🔑", "Kilit şifresi") { Guard.setup(this) { showResult(it); refreshSections() } },
+            tile("🔒", "Uygulama kilitle") { lockPicker() },
+            tile("⚙️", "Ayarlar kilidi") { settingsLockMenu() },
+            tile("🛡", "Silme koruması") { protectMenu() },
             tile("⏱", "Tek seferde süre") { sessionDialog() },
             tile("✅", "İzinli uygulamalar") { showAppPicker() },
             tile("🔐", "İzinler") { showPermissions() },
@@ -563,8 +577,10 @@ class MainActivity : Activity() {
         tv.text = sp
     }
 
-    private fun tile(emoji: String, label: String, onClick: () -> Unit) = TextView(this).apply {
+    private fun tile(emoji: String, label: String, info: String? = null, onClick: () -> Unit) = TextView(this).apply {
         setTileText(this, emoji, label)
+        val about = info ?: CMD_INFO[label]
+        if (about != null) setOnLongClickListener { showInfo("$emoji $label", about); true }
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
         textSize = 11.5f
@@ -620,11 +636,23 @@ class MainActivity : Activity() {
         if (raw != null) {
             try {
                 val arr = JSONArray(raw)
-                return (0 until arr.length()).map { i ->
+                val list = (0 until arr.length()).map { i ->
                     val o = arr.getJSONObject(i)
                     val items = o.getJSONArray("i")
                     Section(o.getString("t"), (0 until items.length()).map { k -> Item.from(items.getJSONObject(k)) }.toMutableList())
                 }.toMutableList()
+                // Yeni sürümde eklenen hesap makinesi düğmesi eski düzene bir kez eklenir
+                val p = getSharedPreferences("dfon", MODE_PRIVATE)
+                if (!p.getBoolean("hesap_eklendi", false)) {
+                    p.edit().putBoolean("hesap_eklendi", true).apply()
+                    if (list.none { s -> s.items.any { it.cmd == "Hesap makinesi" } }) {
+                        (list.firstOrNull { it.title.contains("Hızlı") } ?: list.firstOrNull())
+                            ?.items?.add(Item("🧮", "Hesap makinesi", "Hesap makinesi"))
+                        layout = list
+                        saveLayout()
+                    }
+                }
+                return list
             } catch (e: Exception) {
             }
         }
@@ -696,7 +724,7 @@ class MainActivity : Activity() {
     /** Kilitli uygulamayı açmadan önce süre sınırına ve şifreye bakar. */
     private fun openGuarded(app: FileTools.App) {
         if (!AppLock.isLocked(this, app.pkg)) {
-            showResult(files.openApp(app))
+            showResult(files.openApp(app, true))
             return
         }
         if (Guard.limit(this, app.pkg) > 0 && Guard.remainingMs(this, app.pkg) <= 0) {
@@ -711,7 +739,7 @@ class MainActivity : Activity() {
                         Guard.ask(this, "${app.label}: 15 dk ekle", force = true) {
                             Guard.addBonus(this, app.pkg, 15)
                             refreshSections()
-                            showResult(files.openApp(app))
+                            showResult(files.openApp(app, true))
                         }
                     }
                 }
@@ -722,16 +750,16 @@ class MainActivity : Activity() {
             if (!Guard.hasPin(this)) {
                 // Şifre yoksa sorulacak bir şey de yok: süreyi yeniden başlat ama uyar
                 Guard.setNeedPin(this, app.pkg, false)
-                showResult(files.openApp(app) + "\n\n⚠ ${Guard.sessionMin(this)} dk sınırı şifresiz işe yaramaz. D-FON bölümünden 🔑 Kilit şifresi belirle.")
+                showResult(files.openApp(app, true) + "\n\n⚠ ${Guard.sessionMin(this)} dk sınırı şifresiz işe yaramaz. D-FON bölümünden 🔑 Kilit şifresi belirle.")
                 return
             }
             Guard.ask(this, "${app.label}: ${Guard.sessionMin(this)} dk doldu, şifre", force = true) {
                 Guard.setNeedPin(this, app.pkg, false)
-                showResult(files.openApp(app))
+                showResult(files.openApp(app, true))
             }
             return
         }
-        Guard.ask(this, app.label) { showResult(files.openApp(app)) }
+        Guard.ask(this, app.label) { showResult(files.openApp(app, true)) }
     }
 
     /** Kilitli uygulamaların tek seferde açık kalma süresi (hepsi için). */
@@ -808,11 +836,323 @@ class MainActivity : Activity() {
             if (pkg != null && AppLock.isLocked(this, pkg)) Guard.ask(this, "$name: düğmeyi kaldır", force = true) { remove() }
             else remove()
         }
+        val about = if (pkg != null) Protect.describe(this, pkg) + "\n" + Protect.status(this, pkg)
+        else (CMD_INFO[item.label]?.let { "$it\n" } ?: "") + "🎤 Sesle: \"${item.cmd}\""
         AlertDialog.Builder(this)
-            .setTitle(name)
+            .setCustomTitle(infoTitle(if (pkg != null) name else "${item.emoji} $name", about))
             .setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }
             .setNegativeButton("Kapat", null)
             .show()
+    }
+
+    /** Basılı tutunca açılan menünün başlığı: ad + ne işe yaradığı. */
+    private fun infoTitle(title: String, about: String) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(22), dp(18), dp(22), dp(6))
+        addView(TextView(this@MainActivity).apply {
+            text = title
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        addView(TextView(this@MainActivity).apply {
+            text = about
+            textSize = 14f
+            alpha = 0.8f
+            setPadding(0, dp(4), 0, 0)
+        })
+    }
+
+    private fun showInfo(title: String, about: String) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(about)
+            .setPositiveButton("Tamam", null)
+            .show()
+    }
+
+    private fun openCalc() {
+        try { startActivity(Intent(this, CalcActivity::class.java)) } catch (ignored: Exception) {}
+    }
+
+    // ---------------- Kilit: liste, ayarlar kilidi, silme koruması ----------------
+
+    /** Kilitli uygulamaların durduğu bölüm (yoksa oluşturulur). Kilitli her uygulamanın bir düğmesi olmalı. */
+    private fun ensureButton(pkg: String) {
+        if (layout.isEmpty()) layout = loadLayout()
+        files.setAllowedPackages(files.allowedPackages() + pkg)
+        if (layout.any { s -> s.items.any { it.pkg == pkg } }) return
+        val sec = layout.firstOrNull { it.title == LOCKED_SECTION }
+            ?: Section(LOCKED_SECTION, mutableListOf()).also { layout.add(0, it) }
+        sec.items.add(Item(pkg = pkg))
+        saveLayout()
+    }
+
+    /** Bütün uygulamalar listesi: işaretlenenler sadece D-FON'dan (şifreyle) açılır. */
+    private fun lockPicker() {
+        Guard.ask(this, "Kilit listesini değiştir", force = true) { showLockPicker() }
+    }
+
+    private fun showLockPicker() {
+        val apps = files.installedApps()
+        val before = AppLock.locked(this)
+        val selected = HashSet(before)
+        var shown = apps.sortedBy { if (it.pkg in before) 0 else 1 }
+
+        val adapter = object : BaseAdapter() {
+            override fun getCount() = shown.size
+            override fun getItem(position: Int) = shown[position]
+            override fun getItemId(position: Int) = position.toLong()
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+                val cb = (convertView as? CheckBox) ?: CheckBox(this@MainActivity).apply {
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    textSize = 15f
+                    isClickable = false
+                    isFocusable = false
+                }
+                val app = shown[position]
+                val d = Protect.describe(this@MainActivity, app.pkg)
+                val sp = SpannableString("${app.label}\n$d")
+                sp.setSpan(RelativeSizeSpan(0.78f), app.label.length + 1, sp.length, 0)
+                cb.text = sp
+                cb.isChecked = app.pkg in selected
+                return cb
+            }
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), 0)
+        }
+        val info = TextView(this).apply { textSize = 13f; setPadding(0, 0, 0, dp(6)) }
+        fun refreshInfo() {
+            info.text = "İşaretli ${selected.size} uygulama ana ekrandan, son uygulamalardan, bildirimden, reklamdan " +
+                "ya da bağlantıdan açılmaz; sadece D-FON'daki düğmesinden açılır."
+        }
+        refreshInfo()
+        val search = EditText(this).apply { hint = "Ara…" }
+        val list = ListView(this).apply {
+            this.adapter = adapter
+            setOnItemClickListener { _, _, pos, _ ->
+                val p = shown[pos].pkg
+                if (!selected.remove(p)) selected.add(p)
+                adapter.notifyDataSetChanged()
+                refreshInfo()
+            }
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(e: Editable?) {
+                val q = FileTools.norm(e?.toString() ?: "")
+                shown = if (q.isEmpty()) apps else apps.filter { FileTools.norm(it.label).contains(q) }
+                adapter.notifyDataSetChanged()
+            }
+        })
+        box.addView(info)
+        box.addView(search)
+        box.addView(list, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.5).toInt()))
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("🔒 Hangi uygulamalar kilitli olsun?")
+            .setView(box)
+            .setPositiveButton("Kaydet") { _, _ -> saveLocks(before, selected) }
+            .setNeutralButton("🛒 Mağaza + tarayıcı", null)
+            .setNegativeButton("İptal", null)
+            .create()
+        dialog.setOnShowListener {
+            // Reklamların götürdüğü yerler: tek dokunuşla hepsini işaretle (pencere kapanmaz)
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                val have = apps.map { it.pkg }.toSet()
+                val add = Protect.ESCAPE_PKGS.filter { it in have }
+                selected.addAll(add)
+                adapter.notifyDataSetChanged()
+                refreshInfo()
+                Toast.makeText(this, "${add.size} mağaza/tarayıcı işaretlendi", Toast.LENGTH_SHORT).show()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun saveLocks(before: Set<String>, after: Set<String>) {
+        val added = after - before
+        val removed = before - after
+        removed.forEach {
+            AppLock.setLocked(this, it, false)
+            Guard.setLimit(this, it, 0)
+        }
+        added.forEach {
+            AppLock.setLocked(this, it, true)
+            ensureButton(it)
+        }
+        refreshSections()
+        val msg = StringBuilder("🔒 Kilitli: ${after.size} uygulama")
+        if (added.isNotEmpty()) msg.append("\n➕ ${added.joinToString { appLabel(it) }}")
+        if (removed.isNotEmpty()) msg.append("\n➖ ${removed.joinToString { appLabel(it) }}")
+        if (added.isNotEmpty()) msg.append("\n\nYeni kilitlenenlerin düğmesi \"$LOCKED_SECTION\" bölümüne eklendi.")
+        if (!Guard.hasPin(this)) msg.append("\n\n⚠ Şifre yok: D-FON'u açan herkes kilitli uygulamalara dokunup girebilir. 🔑 Kilit şifresi belirle.")
+        showResult(msg.toString())
+        if (after.isNotEmpty() && !AppLock.serviceEnabled(this)) lockSetupDialog()
+    }
+
+    /** Telefonun Ayarlar uygulaması sadece D-FON'dan parmak izi/şifre ile açılsın. */
+    private fun settingsLockMenu() {
+        val name = appLabel(Protect.SETTINGS_PKG)
+        if (Protect.settingsLocked(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("⚙️ Ayarlar kilidi: AÇIK")
+                .setMessage(
+                    "Telefonun Ayarlar'ı ana ekrandan, bildirim perdesindeki ⚙️ düğmesinden ya da başka uygulamalardan açılmaz.\n\n" +
+                        "Girmek için D-FON'daki \"$name\" düğmesine dokun (parmak izi/şifre sorulur)."
+                )
+                .setPositiveButton("⚙️ Ayarları aç") { _, _ -> openGuarded(FileTools.App(name, Protect.SETTINGS_PKG)) }
+                .setNeutralButton("Kilidi kaldır") { _, _ ->
+                    Guard.ask(this, "Ayarlar kilidini kaldır", force = true) {
+                        AppLock.setLocked(this, Protect.SETTINGS_PKG, false)
+                        refreshSections()
+                        showResult("🔓 Ayarlar artık her yerden açılır.")
+                    }
+                }
+                .setNegativeButton("Kapat", null)
+                .show()
+            return
+        }
+        if (!Guard.hasPin(this)) {
+            needPinFirst("Ayarlar kilidi")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("⚙️ Ayarlar kilidi")
+            .setMessage(
+                "Açarsan telefonun Ayarlar'ı sadece D-FON'dan parmak izi ya da şifre ile açılır. " +
+                    "Böylece kimse kilitleri, D-FON'un izinlerini kapatamaz ya da uygulama silemez.\n\n" +
+                    "Wi-Fi, ses gibi hızlı düğmeler (bildirim perdesi) çalışmaya devam eder."
+            )
+            .setPositiveButton("🔒 Kilitle") { _, _ ->
+                Guard.ask(this, "Ayarlar kilidi", force = true) {
+                    AppLock.setLocked(this, Protect.SETTINGS_PKG, true)
+                    ensureButton(Protect.SETTINGS_PKG)
+                    refreshSections()
+                    showResult("🔒 Ayarlar kilitlendi. Girmek için \"$LOCKED_SECTION\" bölümündeki \"$name\" düğmesi (parmak izi/şifre).")
+                    if (!AppLock.serviceEnabled(this)) lockSetupDialog()
+                }
+            }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
+
+    private fun needPinFirst(what: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Önce şifre gerekli")
+            .setMessage("$what parmak izi/şifre ile çalışır. Önce bir kilit şifresi belirle (parmak izin de kullanılır).")
+            .setPositiveButton("🔑 Şifre belirle") { _, _ -> Guard.setup(this) { showResult(it); refreshSections() } }
+            .setNegativeButton("Vazgeç", null)
+            .show()
+    }
+
+    /** D-FON'un silinmesini engeller; kaldırmak sadece şifreyle. */
+    private fun protectMenu() {
+        val active = Protect.adminActive(this)
+        val on = active || Protect.guardOn(this)
+        if (!on) {
+            if (!Guard.hasPin(this)) {
+                needPinFirst("Silme koruması")
+                return
+            }
+            AlertDialog.Builder(this)
+                .setTitle("🛡 Silme koruması")
+                .setMessage(
+                    "Açarsan D-FON ana ekranda basılı tutulup \"Kaldır\" ile silinemez.\n\n" +
+                        "Açılan ekranda \"Etkinleştir\"e dokun. Kaldırmak istediğinde buradan \"D-FON'u kaldır\" deyip şifreni girmen yeter.\n\n" +
+                        "En sağlamı: ⚙️ Ayarlar kilidini de aç (yoksa Ayarlar'dan koruma kapatılabilir)."
+                )
+                .setPositiveButton("🛡 Aç") { _, _ ->
+                    Protect.setGuard(this, true)
+                    try {
+                        startActivity(Protect.adminIntent(this))
+                    } catch (e: Exception) {
+                        showResult("🛡 Cihaz yöneticisi ekranı açılamadı; yine de kilit servisi silme penceresini kapatacak.")
+                    }
+                }
+                .setNegativeButton("Vazgeç", null)
+                .show()
+            return
+        }
+        val status = buildString {
+            append(if (active) "✅ Cihaz yöneticisi: açık (basılı tutup Kaldır çalışmaz)\n" else "⚠ Cihaz yöneticisi kapalı\n")
+            append(if (AppLock.serviceEnabled(this@MainActivity)) "✅ Kilit servisi silme penceresini kapatıyor\n" else "⚠ Kilit servisi kapalı (Erişilebilirlik)\n")
+            append(if (Protect.settingsLocked(this@MainActivity)) "✅ Ayarlar kilitli" else "⚠ Ayarlar kilitli değil: Ayarlar'dan koruma kapatılabilir")
+        }
+        val b = AlertDialog.Builder(this)
+            .setTitle("🛡 Silme koruması: AÇIK")
+            .setMessage(status)
+            .setPositiveButton("🗑 D-FON'u kaldır") { _, _ -> uninstallSelf() }
+            .setNegativeButton("Kapat", null)
+        if (!active) b.setNeutralButton("Yöneticiyi aç") { _, _ ->
+            try { startActivity(Protect.adminIntent(this)) } catch (ignored: Exception) {}
+        } else b.setNeutralButton("Korumayı kapat") { _, _ ->
+            Guard.ask(this, "Silme korumasını kapat", force = true) {
+                Protect.removeAdmin(this)
+                Protect.setGuard(this, false)
+                showResult("🛡 Silme koruması kapatıldı.")
+            }
+        }
+        b.show()
+    }
+
+    private fun uninstallSelf() {
+        Guard.ask(this, "D-FON'u kaldır", force = true) {
+            Protect.allowUninstall(this)
+            Protect.removeAdmin(this)
+            showResult("🗑 Kaldırma penceresi açılıyor…")
+            window.decorView.postDelayed({
+                try {
+                    startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")))
+                } catch (e: Exception) {
+                    showResult("Kaldırma penceresi açılamadı. 2 dakika içinde ana ekranda D-FON'a basılı tutup Kaldır'ı seçebilirsin.")
+                }
+            }, 1200)
+        }
+    }
+
+    // ---------------- Kilitli uygulamaya D-FON'un kendi açtığı ekranlar ----------------
+
+    /**
+     * D-FON'un açtığı her ekran buradan geçer. Hedef kilitli bir uygulamaysa (ör. Ayarlar kilitliyken
+     * Wi-Fi ayarı, İzinler ekranı) önce parmak izi/şifre sorulur, sonra geçiş izniyle açılır.
+     */
+    override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+        val target = lockedTarget(intent)
+        if (target == null) {
+            superStart(intent, requestCode, options)
+            return
+        }
+        if (!Guard.hasPin(this)) {
+            // Şifre yokken sadece D-FON'un kendi ayar ekranları geçer; diğerlerini kilit servisi engeller
+            if (target == Protect.SETTINGS_PKG) AppLock.allow(this, target)
+            superStart(intent, requestCode, options)
+            return
+        }
+        runOnUiThread {
+            Guard.ask(this, "${appLabel(target)} kilitli") {
+                AppLock.allow(this, target)
+                try {
+                    superStart(intent, requestCode, options)
+                } catch (e: Exception) {
+                    Toast.makeText(this, "Açılamadı.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun superStart(intent: Intent, requestCode: Int, options: Bundle?) =
+        super.startActivityForResult(intent, requestCode, options)
+
+    private fun lockedTarget(i: Intent): String? {
+        val p = i.component?.packageName ?: i.`package` ?: try {
+            packageManager.resolveActivity(i, 0)?.activityInfo?.packageName
+        } catch (e: Exception) {
+            null
+        }
+        return p?.takeIf { it != packageName && AppLock.isLocked(this, it) }
     }
 
     private fun swap(si: Int, a: Int, b: Int) {
@@ -2256,6 +2596,72 @@ class MainActivity : Activity() {
         private const val REQ_NOTIF = 43
         private const val REQ_LOC = 44
         const val EXTRA_TILE_WAKE = "kutucuk_dinleme"
+        const val EXTRA_LOCKED_OPEN = "kilitli_ac"
+        private const val LOCKED_SECTION = "🔒 Kilitli uygulamalar"
+        private const val INFO_WAKE =
+            "\"Bir iki üç fon\" deyince D-FON dinlemeye başlar (ekran açıkken, D-FON kapalı olsa bile). " +
+                "Arkasından komutu da söyleyebilirsin: \"Bir iki üç fon, feneri aç\"."
+        private const val INFO_VOICE_REPLY = "Açıkken D-FON sesle verdiğin komutların cevabını sesli de söyler."
+
+        /** Düğmeye basılı tutunca gösterilen açıklamalar (düğme yazısına göre). */
+        private val CMD_INFO = mapOf(
+            "Durum" to "Pil, parlaklık, ses seviyeleri, zil modu ve ekran ayarlarını gösterir.",
+            "Fener aç" to "Telefonun arka feneri (flaş ışığı) yanar.",
+            "Fener kapat" to "Feneri söndürür.",
+            "Saat kaç" to "Saati ve tarihi söyler.",
+            "Gece modu" to "Parlaklığı %10'a indirir ve Rahatsız Etmeyin'i açar.",
+            "Gündüz modu" to "Otomatik parlaklığı açar, Rahatsız Etmeyin'i kapatır.",
+            "Vakitler" to "Bugünün namaz vakitlerini gösterir.",
+            "5 dk sayaç" to "5 dakikalık zamanlayıcı kurar.",
+            "Hesap makinesi" to "Dört işlem, yüzde ve parantezli hesap; geçmişi tutar, sonuca basılı tutunca kopyalar. " +
+                "Sesle de olur: \"125 çarpı 4 kaç eder\", \"250'nin yüzde 20'si\".",
+            "Sessiz" to "Telefonu sessize alır (zil ve bildirim sesi kapanır).",
+            "Titreşim" to "Zil çalmaz, titrer.",
+            "Sesli" to "Sessiz/titreşimden çıkarıp zili açar.",
+            "Rahatsız etme" to "Rahatsız Etmeyin'i açar: arama ve bildirimler sessiz gelir.",
+            "Medya %30" to "Video ve müzik sesini %30'a ayarlar.",
+            "Medya %70" to "Video ve müzik sesini %70'e ayarlar.",
+            "Sesi kapat" to "Video ve müzik sesini kapatır.",
+            "MP3'e çevir" to "Telefondaki bir ses ya da video dosyasını MP3'e çevirir (Müzik/D-FON klasörüne).",
+            "Alarmlar" to "Saat uygulamasındaki alarmları gösterir.",
+            "Parlaklık %30" to "Ekran parlaklığını %30'a ayarlar.",
+            "Parlaklık %80" to "Ekran parlaklığını %80'e ayarlar.",
+            "Otomatik parlaklık" to "Parlaklığı ortam ışığına göre telefon ayarlar.",
+            "Karanlık mod" to "Koyu temayı açıp kapatır.",
+            "Wi-Fi" to "Wi-Fi penceresini açar.",
+            "Bluetooth" to "Bluetooth penceresini açar.",
+            "Konum ayarı" to "Konum (GPS) ayarını açar.",
+            "Uçak modu" to "Uçak modu ayarını açar.",
+            "PDF → Word" to "Seçtiğin PDF'i düzenlenebilir Word (.docx) dosyasına çevirir.",
+            "Word → PDF" to "Word dosyasını PDF yapar.",
+            "Resim → PDF" to "Seçtiğin fotoğrafları tek bir PDF'te toplar.",
+            "PDF birleştir" to "Birden fazla PDF'i tek dosya yapar.",
+            "PDF → resim" to "PDF sayfalarını resme çevirir.",
+            "Dosyayı aç" to "Telefondan bir dosya seçersin: açar, çevirir, düzenler ya da paylaşır.",
+            "PDF oku" to "Seçtiğin PDF'i sesli okur.",
+            "Word oku" to "Word dosyasını sesli okur.",
+            "Ekranı oku" to "Ekrandaki yazıları sesli okur.",
+            "Dur" to "Sesli okumayı durdurur.",
+            "Yardım" to "D-FON'a söyleyebileceğin bütün komutların listesi.",
+            "Geçmiş" to "Son verdiğin komutlar; dokununca yeniden çalışır.",
+            "Notlarım" to "Sesle aldığın notlar (\"not al ekmek al\").",
+            "Hatırlatıcılar" to "Kurduğun hatırlatıcıları gösterir, silmeni sağlar.",
+            "Öğret" to "Anlamadığım bir sözü istediğin komuta bağlarsın.",
+            "Kilit şifresi" to "Kilitler için şifre belirle ya da değiştir. Parmak izin de bu şifrenin yerine geçer.",
+            "Uygulama kilitle" to "Bütün uygulamaların listesi: işaretlediklerin sadece D-FON'daki düğmesinden açılır; " +
+                "sesle, reklamla, bağlantıyla ya da ana ekrandan açılmaz.",
+            "Ayarlar kilidi" to "Telefonun Ayarlar'ı sadece D-FON'dan parmak izi/şifre ile açılır.",
+            "Silme koruması" to "D-FON ana ekranda basılı tutularak silinemez; kaldırmak şifreyle.",
+            "Tek seferde süre" to "Kilitli bir uygulama tek seferde kaç dakika açık kalsın; süre dolunca kapanır, şifreyle yeniden açılır.",
+            "İzinli uygulamalar" to "D-FON'un sesle açabileceği ve dosya gönderebileceği uygulamalar.",
+            "İzinler" to "D-FON'un çalışması için gereken telefon izinleri.",
+            "Widget teması" to "Ana ekrandaki namaz vakti widget'ının görünümü.",
+            "Telefon teması" to "Duvar kağıdı + simge/widget çerçeve rengi + uyumlu namaz widget'ı.",
+            "Temalı simgeleri kaydet" to "Seçtiğin uygulamaların simgelerini temalı çerçeveyle galeriye kaydeder (Theme Park için).",
+            "Yedekle" to "Rutinleri, notları, düğmeleri, kilitleri ve ayarları tek dosyaya yedekler ya da geri yükler.",
+            "Tanılama" to "D-FON'un izinlerini ve servislerini kontrol eder. Bir sorun olunca bunun ekranını gönder.",
+            "Sohbeti temizle" to "Ekrandaki konuşmaları siler.",
+        )
         private val WAKE_ON = 0xFF1E8E5A.toInt()
         private val WAKE_OFF = 0xFF3A4458.toInt()
         private val APP_BG = 0xFF2C3E5C.toInt()
@@ -2277,6 +2683,7 @@ class MainActivity : Activity() {
                 Triple("☀️", "Gündüz modu", "Gündüz modu"),
                 Triple("🕌", "Vakitler", "Namaz vakitleri"),
                 Triple("⏱", "5 dk sayaç", "5 dakika zamanlayıcı"),
+                Triple("🧮", "Hesap makinesi", "Hesap makinesi"),
             ),
             "🔊 Ses" to listOf(
                 Triple("🔕", "Sessiz", "Sessize al"),

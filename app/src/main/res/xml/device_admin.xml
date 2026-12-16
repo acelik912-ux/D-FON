@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Hiçbir yönetici yetkisi kullanılmaz; sadece D-FON'un ana ekrandan silinmesini engeller. -->
+<device-admin xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-policies />
+</device-admin>

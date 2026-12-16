@@ -93,10 +93,12 @@ class FileTools(private val activity: Activity) {
             .maxByOrNull { norm(it.label).length }
     }
 
-    fun openApp(app: App): String {
-        Guard.blockedReason(activity, app.pkg, app.label)?.let { return it }
+    /** tapped: D-FON'daki düğmeye dokunuldu (şifre orada soruldu). Sesle/yazıyla açılışta kilitli uygulama ayrıca sorulur. */
+    fun openApp(app: App, tapped: Boolean = false): String {
         val i = pm.getLaunchIntentForPackage(app.pkg) ?: return "${app.label} açılamadı."
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!tapped) Guard.lockedGate(activity, app.pkg, app.label) { activity.startActivity(i) }?.let { return it }
+        Guard.blockedReason(activity, app.pkg, app.label)?.let { return it }
         AppLock.allow(activity, app.pkg)
         activity.onMain { activity.startActivity(i) }
         return "${app.label} açıldı."
@@ -200,6 +202,7 @@ class FileTools(private val activity: Activity) {
                 return "${app.label} bu dosyayla çalışamıyor ya da izinli değil."
             }
             i.setPackage(app.pkg)
+            Guard.lockedGate(activity, app.pkg, app.label) { activity.startActivity(i) }?.let { return it }
             AppLock.allow(activity, app.pkg)
             activity.onMain { activity.startActivity(i) }
             return "$ok (${app.label})."
@@ -210,6 +213,7 @@ class FileTools(private val activity: Activity) {
         if (handlers.size == 1) {
             val h = handlers[0].activityInfo
             i.setClassName(h.packageName, h.name)
+            Guard.lockedGate(activity, h.packageName, handlers[0].loadLabel(pm).toString()) { activity.startActivity(i) }?.let { return it }
             AppLock.allow(activity, h.packageName)
             activity.onMain { activity.startActivity(i) }
             return "$ok (${handlers[0].loadLabel(pm)})."
@@ -220,8 +224,14 @@ class FileTools(private val activity: Activity) {
                 .setTitle("Hangi uygulama?")
                 .setItems(labels) { _, which ->
                     val h = handlers[which].activityInfo
-                    AppLock.allow(activity, h.packageName)
-                    activity.startActivity(Intent(i).setClassName(h.packageName, h.name))
+                    val go = Intent(i).setClassName(h.packageName, h.name)
+                    val locked = Guard.lockedGate(activity, h.packageName, labels[which]) { activity.startActivity(go) }
+                    if (locked != null) {
+                        android.widget.Toast.makeText(activity, locked, android.widget.Toast.LENGTH_LONG).show()
+                    } else {
+                        AppLock.allow(activity, h.packageName)
+                        activity.startActivity(go)
+                    }
                 }
                 .setNegativeButton("İptal", null)
                 .show()

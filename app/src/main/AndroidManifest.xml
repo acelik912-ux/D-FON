@@ -34,6 +34,8 @@
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <!-- Kilit için parmak izi -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- "D-FON'u kaldır" (şifreyle) penceresini açabilmek için -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
 
     <queries>
         <!-- Dosya açma/paylaşma: PDF, Word vb. görüntüleyen uygulamaları görebilmek için -->
@@ -189,6 +191,26 @@
         <receiver
             android:name=".RoutineReceiver"
             android:exported="false" />
+
+        <activity
+            android:name=".CalcActivity"
+            android:exported="false"
+            android:label="Hesap makinesi"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <!-- Silme koruması: cihaz yöneticisiyken D-FON basılı tutularak kaldırılamaz -->
+        <receiver
+            android:name=".AdminReceiver"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_DEVICE_ADMIN">
+            <meta-data
+                android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" />
+            <intent-filter>
+                <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+            </intent-filter>
+        </receiver>
 
         <activity
             android:name=".WeatherMonthActivity"

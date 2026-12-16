@@ -345,6 +345,7 @@ class AppLockService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
+        if (pkg.endsWith("packageinstaller")) { guardUninstall(event, pkg); return }
         if (ignored(pkg)) return
 
         // Başka bir uygulamaya (ana ekran dahil) geçildiyse oturum biter.
@@ -358,11 +359,11 @@ class AppLockService : AccessibilityService() {
         }
         if (!AppLock.isLocked(this, pkg)) return
         if (session == pkg) { opened[pkg] = now; return }
-        // D-FON'dan açılmış bir uygulamadan çıkıldıktan sonra 10 sn içinde geri dönmek serbest;
-        // açık bir uygulamadan gelen bağlantı da (ör. Chrome → Play Store) diğer kilitli uygulamayı açabilir.
+        // D-FON'dan açılmış bir uygulamadan çıkıldıktan sonra 10 sn içinde AYNI uygulamaya geri dönmek serbest.
+        // Başka bir uygulamadan gelen reklam/bağlantı (ör. oyun → Play Store, YouTube → Chrome) kilitli
+        // uygulamayı asla açamaz: o uygulama da D-FON'dan açılmalı.
         val inSession = opened[pkg]?.let { now - it < GRACE_MS } == true
-        val handoff = prev != null && prev != pkg && opened[prev]?.let { now - it < GRACE_MS } == true
-        if (AppLock.takePass(this, pkg) || inSession || handoff) {
+        if (AppLock.takePass(this, pkg) || inSession) {
             if (Guard.needPin(this, pkg)) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
                 handler.postDelayed({ closePip(pkg) }, 900)
@@ -380,18 +381,78 @@ class AppLockService : AccessibilityService() {
             resumeCount()
             return
         }
-        block(pkg)
+        block(pkg, prev)
     }
 
-    private fun block(pkg: String) {
-        performGlobalAction(GLOBAL_ACTION_HOME)
-        handler.postDelayed({ closePip(pkg) }, 900)
+    private var blocking: String? = null
+    private var blockingUntil = 0L
+
+    /**
+     * Kilitli uygulamayı kapatır. Bir uygulamanın içinden (reklam, bağlantı) açıldıysa önce GERİ ile
+     * o uygulamaya döner; hâlâ öndeyse ana ekrana gider.
+     */
+    private fun block(pkg: String, prev: String?) {
         val now = System.currentTimeMillis()
+        if (pkg == blocking && now < blockingUntil) return
+        blocking = pkg
+        blockingUntil = now + 1500
+        val fromApp = prev != null && prev != pkg && !isHome(prev)
+        if (fromApp) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            handler.postDelayed({
+                if (rootInActiveWindow?.packageName?.toString() == pkg) performGlobalAction(GLOBAL_ACTION_HOME)
+            }, 700)
+        } else {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        }
+        handler.postDelayed({ closePip(pkg) }, 900)
         if (now - lastBlock > 2000) {
             lastBlock = now
-            Toast.makeText(this, "🔒 ${appName(pkg)} sadece D-FON'dan açılır.", Toast.LENGTH_SHORT).show()
+            val why = if (fromApp && prev != packageName) " (reklam/bağlantı engellendi)" else ""
+            Toast.makeText(this, "🔒 ${appName(pkg)} sadece D-FON'dan açılır$why.", Toast.LENGTH_SHORT).show()
         }
     }
+
+    // ---------------- silme koruması ----------------
+
+    /** "D-FON'u kaldır" penceresi şifresiz açılırsa kapatır (güncelleme/yükleme pencerelerine dokunmaz). */
+    private fun guardUninstall(event: AccessibilityEvent, pkg: String) {
+        if (!Protect.guardOn(this) || Protect.uninstallAllowed(this)) return
+        if (uninstallingUs(event.text.joinToString(" ")) || uninstallingUs(windowText(pkg))) { stopUninstall(); return }
+        // Pencerenin yazıları bazen biraz geç gelir
+        handler.postDelayed({
+            if (!Protect.uninstallAllowed(this) && uninstallingUs(windowText(pkg))) stopUninstall()
+        }, 350)
+    }
+
+    private fun windowText(pkg: String): String {
+        val root = rootInActiveWindow ?: return ""
+        if (root.packageName?.toString() != pkg) return ""
+        val sb = StringBuilder()
+        walk(root, 0) { n -> label(n)?.let { sb.append(it).append(' ') } }
+        return sb.toString()
+    }
+
+    private fun uninstallingUs(text: String): Boolean {
+        val t = text.lowercase(java.util.Locale("tr"))
+        if (!t.contains(getString(R.string.app_name).lowercase(java.util.Locale("tr")))) return false
+        return t.contains("kaldır") || t.contains("kaldir") || t.contains("uninstall") || t.contains("silin")
+    }
+
+    private fun stopUninstall() {
+        val now = System.currentTimeMillis()
+        if (now - lastUninstallBlock < 1500) return
+        lastUninstallBlock = now
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        handler.postDelayed({
+            if (rootInActiveWindow?.packageName?.toString()?.endsWith("packageinstaller") == true) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        }, 600)
+        say("🛡 D-FON silinemez. Kaldırmak için D-FON → 🛡 Silme koruması → \"D-FON'u kaldır\" (şifreyle).")
+    }
+
+    private var lastUninstallBlock = 0L
 
     private val realCache = HashMap<String, Boolean>()
     private var imePkgs: Set<String> = emptySet()

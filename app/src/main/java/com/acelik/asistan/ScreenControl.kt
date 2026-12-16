@@ -137,6 +137,15 @@ object ScreenControl {
                 l.length >= 2 && (t.contains(" $l ") || t.contains(" $l") || t.contains(" ${l.replace(" ", "")}"))
             }
             .maxByOrNull { Nlu.norm(it.second).length } ?: return false
+        if (AppLock.isLocked(c, app.first)) {
+            // Kilitli uygulama sesle doğrudan açılmaz: D-FON öne gelir, parmak izi/şifre sorar
+            s.startActivity(
+                Intent(c, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(MainActivity.EXTRA_LOCKED_OPEN, app.first)
+            )
+            return true
+        }
         val reason = Guard.blockedReason(c, app.first, app.second)
         if (reason != null) {
             Toast.makeText(c, reason, Toast.LENGTH_LONG).show()
