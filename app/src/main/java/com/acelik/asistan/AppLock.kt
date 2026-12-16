@@ -340,7 +340,6 @@ class AppLockService : AccessibilityService() {
 
     /** Şu an D-FON'dan izinle açılmış ve hâlâ kullanılan kilitli uygulama. */
     private var session: String? = null
-    private var lastBlock = 0L
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
@@ -388,7 +387,7 @@ class AppLockService : AccessibilityService() {
     private var blockingUntil = 0L
 
     /**
-     * Kilitli uygulamayı kapatır. Bir uygulamanın içinden (reklam, bağlantı) açıldıysa önce GERİ ile
+     * Kilitli uygulamayı sessizce kapatır. Bir uygulamanın içinden (reklam, bağlantı) açıldıysa önce GERİ ile
      * o uygulamaya döner; hâlâ öndeyse ana ekrana gider.
      */
     private fun block(pkg: String, prev: String?) {
@@ -406,11 +405,7 @@ class AppLockService : AccessibilityService() {
             performGlobalAction(GLOBAL_ACTION_HOME)
         }
         handler.postDelayed({ closePip(pkg) }, 900)
-        if (now - lastBlock > 2000) {
-            lastBlock = now
-            val why = if (fromApp && prev != packageName) " (reklam/bağlantı engellendi)" else ""
-            Toast.makeText(this, "🔒 ${appName(pkg)} sadece D-FON'dan açılır$why.", Toast.LENGTH_SHORT).show()
-        }
+        // Sessiz engel: hiçbir yazı çıkmaz (kimse D-FON'a yönlendirilmez)
     }
 
     // ---------------- silme koruması ----------------
