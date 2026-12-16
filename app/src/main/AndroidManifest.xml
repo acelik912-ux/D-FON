@@ -123,6 +123,32 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Paylaş menüsünde ve yazı seçince: "PDF yap (D-FON)" -->
+        <activity-alias
+            android:name=".PdfShare"
+            android:exported="true"
+            android:label="PDF yap (D-FON)"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.PROCESS_TEXT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
+
         <!-- Herhangi bir uygulamada yazı seçince menüde "D-FON ile oku" -->
         <activity
             android:name=".ReadTextActivity"

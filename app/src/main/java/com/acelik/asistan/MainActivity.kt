@@ -135,6 +135,11 @@ class MainActivity : Activity() {
                 if (background) moveTaskToBack(true)
             }
         }
+        if (i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_SEND_MULTIPLE || i.action == Intent.ACTION_PROCESS_TEXT) {
+            val copy = Intent(i)
+            i.action = Intent.ACTION_MAIN
+            window.decorView.post { if (!isFinishing) sharedToPdf(copy) }
+        }
         if (i.action == Intent.ACTION_ASSIST || i.action == Intent.ACTION_VOICE_COMMAND) {
             // Yan tuşa basılı tutularak açıldı: hemen dinlemeye başla
             i.action = Intent.ACTION_MAIN
@@ -375,6 +380,55 @@ class MainActivity : Activity() {
             .show()
     }
 
+
+    /** "Paylaş → PDF yap (D-FON)" ya da yazı seçip "PDF yap (D-FON)": yazıyı/dosyayı PDF yapar, açma seçeneği sunar. */
+    private fun sharedToPdf(i: Intent) {
+        val text = (i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT) ?: i.getCharSequenceExtra(Intent.EXTRA_TEXT))?.toString()?.trim()
+        val uris = ArrayList<Uri>()
+        if (Build.VERSION.SDK_INT >= 33) {
+            i.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.add(it) }
+            i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)?.let { uris.addAll(it) }
+        } else {
+            @Suppress("DEPRECATION") (i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))?.let { uris.add(it) }
+            @Suppress("DEPRECATION") i.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)?.let { uris.addAll(it) }
+        }
+        if (uris.isEmpty() && text.isNullOrBlank()) { showResult("PDF yapılacak yazı ya da dosya gelmedi."); return }
+        if (uris.isEmpty() && text != null && Regex("^https?://\\S+$").matches(text)) {
+            showResult("Gelen şey bir internet bağlantısı, yazının kendisi değil.\n\n" +
+                "Sayfayı PDF yapmak için: Chrome'da ⋮ → Paylaş → Yazdır → \"PDF olarak kaydet\". " +
+                "Ya da sayfadaki yazıyı seçip menüden \"PDF yap (D-FON)\" de.")
+            return
+        }
+        addBubble("📄 PDF yap", Who.USER)
+        runInBackground({
+            if (uris.isNotEmpty()) {
+                val nos = files.addShared(uris)
+                val kinds = nos.map { files.kind(it) }
+                val ok = nos.filterIndexed { k, _ -> kinds[k] in listOf("resim", "word", "metin") }
+                val pdf = nos.filterIndexed { k, _ -> kinds[k] == "pdf" }
+                when {
+                    ok.isNotEmpty() -> listOf(files.filesToPdf(ok))
+                    pdf.isNotEmpty() -> listOf("Bu dosya zaten PDF: ${files.name(pdf.first())}. Aşağıdan açabilirsin.")
+                    else -> listOf("Bu dosya türü PDF'e çevrilemiyor (yazı, Word ve resim olabilir).")
+                }
+            } else {
+                val title = i.getStringExtra(Intent.EXTRA_SUBJECT)?.takeIf { it.isNotBlank() }
+                    ?: text!!.lineSequence().firstOrNull { it.isNotBlank() }?.take(40) ?: "Yazi"
+                listOf(files.textToPdf(text!!, title))
+            }
+        }, {
+            val no = files.lastFileNo
+            if (no != null && files.kind(no) == "pdf" && !isFinishing) {
+                AlertDialog.Builder(this)
+                    .setTitle("📄 PDF hazır")
+                    .setMessage(files.name(no) + "\n\nİndirilenler/D-FON klasörüne kaydedildi.")
+                    .setPositiveButton("Aç") { _, _ -> showResult(files.openFile(no, null)) }
+                    .setNeutralButton("Paylaş") { _, _ -> showResult(files.shareFile(no, null)) }
+                    .setNegativeButton("Kapat", null)
+                    .show()
+            }
+        })
+    }
 
     /** Seçilen dosyalar için tek dokunuşluk işlem listesi: aç, oku, çevir, paylaş. */
     private fun showFileActions(nos: List<Int>) {

@@ -148,6 +148,11 @@ class FileTools(private val activity: Activity) {
         }
     }
 
+    /** Paylaş menüsüyle gelen dosyaları listeye ekler. */
+    fun addShared(uris: List<Uri>): List<Int> = uris.map { uri ->
+        add(uri, queryName(uri), cr.getType(uri) ?: "application/octet-stream")
+    }
+
     private fun add(uri: Uri, name: String, mime: String): Int {
         files.add(AttachedFile(uri, name, mime, querySize(uri)))
         lastFileNo = files.size
@@ -254,7 +259,8 @@ class FileTools(private val activity: Activity) {
         try {
             val pages = drawText(doc, text, 0)
             val name = fileName(title, "pdf")
-            save(name, "application/pdf", Environment.DIRECTORY_DOWNLOADS) { doc.writeTo(it) }
+            val no = save(name, "application/pdf", Environment.DIRECTORY_DOWNLOADS) { doc.writeTo(it) }
+            lastFileNo = no
             return "PDF hazır: İndirilenler/D-FON/$name ($pages sayfa)."
         } finally {
             doc.close()
