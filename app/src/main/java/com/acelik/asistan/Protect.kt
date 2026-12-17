@@ -55,6 +55,27 @@ object Protect {
     fun allowUninstall(c: Context) = prefs(c).edit().putLong("kaldir_izin", System.currentTimeMillis()).apply()
     fun uninstallAllowed(c: Context) = System.currentTimeMillis() - prefs(c).getLong("kaldir_izin", 0) < 120_000
 
+    // ---------------- reklamdan indirme engeli ----------------
+
+    /** Uygulama indirilen mağazalar: reklamdan/bağlantıdan açılamaz, D-FON'dan şifreyle açılır. */
+    val STORE_PKGS = listOf("com.android.vending", "com.sec.android.app.samsungapps")
+
+    fun adBlockOn(c: Context) = prefs(c).getBoolean("reklam_engel", true)
+    fun setAdBlock(c: Context, on: Boolean) = prefs(c).edit().putBoolean("reklam_engel", on).apply()
+
+    /** Şifreyle verilen kısa yükleme izni (ör. mağazayı D-FON'dan açınca 15 dk). */
+    fun allowInstall(c: Context, min: Int = 15) =
+        prefs(c).edit().putLong("yukleme_izin", System.currentTimeMillis() + min * 60_000L).apply()
+    fun installAllowed(c: Context) = System.currentTimeMillis() < prefs(c).getLong("yukleme_izin", 0)
+    fun installLeftMin(c: Context) = ((prefs(c).getLong("yukleme_izin", 0) - System.currentTimeMillis()) / 60_000).coerceAtLeast(0)
+    fun stopInstallPass(c: Context) = prefs(c).edit().remove("yukleme_izin").apply()
+
+    /** İzinsiz yüklenip kendiliğinden kilitlenen uygulamalar (D-FON açılınca gösterilir). */
+    fun newLocked(c: Context): Set<String> = prefs(c).getStringSet("yeni_kilitli", emptySet()) ?: emptySet()
+    fun addNewLocked(c: Context, pkg: String) =
+        prefs(c).edit().putStringSet("yeni_kilitli", HashSet(newLocked(c)) + pkg).apply()
+    fun clearNewLocked(c: Context) = prefs(c).edit().remove("yeni_kilitli").apply()
+
     // ---------------- ayarlar kilidi ----------------
 
     fun settingsLocked(c: Context) = AppLock.isLocked(c, SETTINGS_PKG)

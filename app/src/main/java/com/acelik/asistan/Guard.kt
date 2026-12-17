@@ -307,6 +307,7 @@ object Guard {
                 if (r != null) {
                     Toast.makeText(a, r, Toast.LENGTH_LONG).show()
                 } else {
+                    if (pkg in Protect.STORE_PKGS) Protect.allowInstall(a)
                     AppLock.allow(a, pkg)
                     try { go() } catch (e: Exception) { Toast.makeText(a, "$name açılamadı.", Toast.LENGTH_SHORT).show() }
                 }

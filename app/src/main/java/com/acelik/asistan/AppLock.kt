@@ -81,9 +81,31 @@ class AppLockService : AccessibilityService() {
         }
     }
 
+    /**
+     * Reklamdan indirme engelinin son kalesi: izin yokken yeni bir uygulama yüklenirse
+     * hemen kilitlenir (sadece D-FON'dan şifreyle açılır). Güncellemeler etkilenmez.
+     */
+    private val installs = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+            val p = i.data?.schemeSpecificPart ?: return
+            if (p == packageName || !Protect.adBlockOn(c) || Protect.installAllowed(c)) return
+            AppLock.setLocked(c, p, true)
+            Guard.setAlwaysAsk(c, p, true)
+            Protect.addNewLocked(c, p)
+            Diag.log(c, "kilit", "İzinsiz yüklenen uygulama kilitlendi: $p")
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        try {
+            val pf = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(installs, pf, Context.RECEIVER_EXPORTED)
+            else registerReceiver(installs, pf)
+        } catch (ignored: Exception) {
+        }
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
@@ -99,6 +121,7 @@ class AppLockService : AccessibilityService() {
     override fun onDestroy() {
         pauseCount()
         try { unregisterReceiver(screen) } catch (ignored: Exception) {}
+        try { unregisterReceiver(installs) } catch (ignored: Exception) {}
         if (instance === this) instance = null
         super.onDestroy()
     }
@@ -348,9 +371,19 @@ class AppLockService : AccessibilityService() {
     private var session: String? = null
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            // Mağazanın reklamdan açılan "Yükle" penceresi bazen ayrı bir pencere olarak gelir
+            handler.removeCallbacks(storeCheck)
+            handler.postDelayed(storeCheck, 120)
+            return
+        }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        if (pkg.endsWith("packageinstaller")) { guardUninstall(event, pkg); return }
+        if (pkg.endsWith("packageinstaller")) {
+            guardUninstall(event, pkg)
+            guardInstall(event, pkg)
+            return
+        }
         if (ignored(pkg)) return
 
         // Başka bir uygulamaya (ana ekran dahil) geçildiyse oturum biter.
@@ -390,7 +423,7 @@ class AppLockService : AccessibilityService() {
     }
 
     private var blocking: String? = null
-    private var blockingUntil = 0L
+    private var blockedAt = 0L
 
     /**
      * Kilitli uygulamayı sessizce kapatır. Bir uygulamanın içinden (reklam, bağlantı) açıldıysa önce GERİ ile
@@ -398,20 +431,73 @@ class AppLockService : AccessibilityService() {
      */
     private fun block(pkg: String, prev: String?) {
         val now = System.currentTimeMillis()
-        if (pkg == blocking && now < blockingUntil) return
+        val since = if (pkg == blocking) now - blockedAt else Long.MAX_VALUE
+        if (since < 400) return   // aynı açılışın ikinci olayı: aşağıdaki kontroller yakalar
         blocking = pkg
-        blockingUntil = now + 1500
-        val fromApp = prev != null && prev != pkg && !isHome(prev)
-        if (fromApp) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            handler.postDelayed({
-                if (rootInActiveWindow?.packageName?.toString() == pkg) performGlobalAction(GLOBAL_ACTION_HOME)
-            }, 700)
-        } else {
-            performGlobalAction(GLOBAL_ACTION_HOME)
+        blockedAt = now
+        // Reklam mağazayı art arda açmaya çalışıyorsa geri değil doğrudan ana ekran
+        val fromApp = since > 3000 && prev != null && prev != pkg && !isHome(prev)
+        performGlobalAction(if (fromApp) GLOBAL_ACTION_BACK else GLOBAL_ACTION_HOME)
+        // Hâlâ öndeyse ya da hemen yeniden açıldıysa ana ekrana
+        for (d in longArrayOf(700L, 1600L)) {
+            handler.postDelayed({ if (stillBlocked(pkg)) performGlobalAction(GLOBAL_ACTION_HOME) }, d)
         }
         handler.postDelayed({ closePip(pkg) }, 900)
         // Sessiz engel: hiçbir yazı çıkmaz (kimse D-FON'a yönlendirilmez)
+    }
+
+    /** Kilitli uygulama izinsiz olarak hâlâ önde mi? */
+    private fun stillBlocked(pkg: String): Boolean {
+        if (rootInActiveWindow?.packageName?.toString() != pkg) return false
+        val now = System.currentTimeMillis()
+        return session != pkg && opened[pkg]?.let { now - it < GRACE_MS } != true && !AppLock.hasPass(this, pkg)
+    }
+
+    private val storeCheck = Runnable {
+        val pkg = rootInActiveWindow?.packageName?.toString()
+        if (pkg != null && pkg in Protect.STORE_PKGS && AppLock.isLocked(this, pkg) && stillBlocked(pkg)) {
+            block(pkg, lastReal)
+        }
+    }
+
+    // ---------------- reklamdan indirme: yükleme penceresi ----------------
+
+    private val INSTALL_WORDS = listOf(
+        "yüklemek istiyor", "güncellemek istiyor", "yüklensin mi", "bilinmeyen uygulama", "bu kaynaktan",
+        "want to install", "want to update", "install this app", "update this app", "unknown apps",
+    )
+
+    /**
+     * İzin yokken bir APK'nın "Yükle" penceresi açılırsa (reklamdan inen dosya) sessizce kapatır.
+     * D-FON'un kendi güncellemesine dokunmaz.
+     */
+    private fun guardInstall(event: AccessibilityEvent, pkg: String) {
+        if (!Protect.adBlockOn(this) || Protect.installAllowed(this)) return
+        // Pencerenin yazıları (uygulamanın adı dahil) biraz geç yüklenir: D-FON'un kendi
+        // güncellemesi olmadığından emin olmak için kısa bekleyip bakar
+        handler.postDelayed({ recheckInstall(pkg) }, 350)
+        handler.postDelayed({ recheckInstall(pkg) }, 900)
+    }
+
+    private fun recheckInstall(pkg: String) {
+        if (!Protect.adBlockOn(this) || Protect.installAllowed(this)) return
+        val t = windowText(pkg)
+        if (mentionsUs(t) || !installPrompt(t)) return
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        handler.postDelayed({
+            if (rootInActiveWindow?.packageName?.toString()?.endsWith("packageinstaller") == true) {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+            }
+        }, 600)
+        Diag.log(this, "kilit", "İzinsiz yükleme penceresi kapatıldı")
+    }
+
+    private fun mentionsUs(text: String) =
+        text.lowercase(java.util.Locale("tr")).contains(getString(R.string.app_name).lowercase(java.util.Locale("tr")))
+
+    private fun installPrompt(text: String): Boolean {
+        val t = text.lowercase(java.util.Locale("tr"))
+        return INSTALL_WORDS.any { t.contains(it) }
     }
 
     // ---------------- silme koruması ----------------

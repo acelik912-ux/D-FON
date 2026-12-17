@@ -111,6 +111,7 @@ object Diag {
         line("— Diğer —")
         line("Kilitli uygulama: ${AppLock.locked(c).size} · şifre: ${yn(Guard.hasPin(c))}")
         line("Ayarlar kilidi: ${yn(Protect.settingsLocked(c))} · Silme koruması: ${yn(Protect.guardOn(c))} · yönetici: ${yn(Protect.adminActive(c))}")
+        line("Reklamdan indirme engeli: ${yn(Protect.adBlockOn(c))} · yükleme izni: ${if (Protect.installAllowed(c)) "${Protect.installLeftMin(c)} dk" else "yok"}")
         line("Rutin: ${Routines.all(c).size} (saatli: ${Routines.all(c).count { it.time != null }}) · Not: ${Notes.all(c).size}")
         line("Sesli okuma (Türkçe): ${when (Speaker.turkishAvailable()) { true -> "✅"; false -> "❌ paket yok"; null -> "henüz denenmedi" }}")
         for (extra in extras) try { line(extra(c)) } catch (ignored: Throwable) {}
