@@ -746,25 +746,71 @@ class MainActivity : Activity() {
                 .show()
             return
         }
+        val once = Guard.sessionMin(this, app.pkg)
         if (Guard.needPin(this, app.pkg)) {
+            // Süre doldu: bu düğme artık sadece şifreyle açar
             if (!Guard.hasPin(this)) {
-                // Şifre yoksa sorulacak bir şey de yok: süreyi yeniden başlat ama uyar
-                Guard.setNeedPin(this, app.pkg, false)
-                showResult(files.openApp(app, true) + "\n\n⚠ ${Guard.sessionMin(this)} dk sınırı şifresiz işe yaramaz. D-FON bölümünden 🔑 Kilit şifresi belirle.")
+                AlertDialog.Builder(this)
+                    .setTitle("🔑 ${app.label}: $once dk doldu")
+                    .setMessage("Bundan sonra sadece şifreyle açılır ama henüz kilit şifresi yok.\n\nŞifreyi sen belirle; sonra düğmeye dokununca parmak izin ya da şifren sorulur.")
+                    .setPositiveButton("🔑 Şifre belirle") { _, _ -> Guard.setup(this) { showResult(it); refreshSections() } }
+                    .setNegativeButton("Kapat", null)
+                    .show()
                 return
             }
-            Guard.ask(this, "${app.label}: ${Guard.sessionMin(this)} dk doldu, şifre", force = true) {
+            Guard.ask(this, "${app.label}: $once dk doldu, şifre", force = true) {
                 Guard.setNeedPin(this, app.pkg, false)
                 showResult(files.openApp(app, true))
             }
             return
         }
-        Guard.ask(this, app.label) { showResult(files.openApp(app, true)) }
+        // İlk açılış serbest (süre dolunca şifre ister); "her açılışta şifre" seçilmişse hep sorar
+        if (Guard.alwaysAsk(this, app.pkg)) Guard.ask(this, app.label) { showResult(files.openApp(app, true)) }
+        else showResult(files.openApp(app, true))
+    }
+
+    /** Bu uygulamaya özel tek seferde süre. */
+    private fun appSessionDialog(pkg: String) {
+        val name = appLabel(pkg)
+        if (!Guard.hasPin(this)) {
+            needPinFirst("Tek seferde süre")
+            return
+        }
+        val options = listOf(-1, 0, 10, 15, 20, 30, 45, 60, 90, 120)
+        val labels = options.map {
+            when (it) {
+                -1 -> "Genel ayar (${Guard.sessionMin(this).let { g -> if (g == 0) "kapalı" else "$g dk" }})"
+                0 -> "Kapalı (süre yok)"
+                else -> "$it dakika"
+            }
+        }.toTypedArray()
+        val cur = if (Guard.hasOwnSessionMin(this, pkg)) Guard.sessionMin(this, pkg) else -1
+        Guard.ask(this, "$name: tek seferde süre", force = true) {
+            AlertDialog.Builder(this)
+                .setTitle("⏱ $name tek seferde")
+                .setSingleChoiceItems(labels, options.indexOf(cur).coerceAtLeast(0)) { d, w ->
+                    Guard.setSessionMin(this, pkg, options[w])
+                    d.dismiss()
+                    refreshSections()
+                    val m = Guard.sessionMin(this, pkg)
+                    showResult(
+                        if (m == 0) "⏱ $name için tek seferde süre yok."
+                        else "⏱ $name D-FON'daki düğmesinden şifresiz açılır, $m dakika kullanılınca kendiliğinden kapanır. " +
+                            "Bundan sonra düğmesi sadece şifreyle (parmak izi) açar. 1 saat hiç açılmazsa süre baştan başlar."
+                    )
+                }
+                .setNegativeButton("Vazgeç", null)
+                .show()
+        }
     }
 
     /** Kilitli uygulamaların tek seferde açık kalma süresi (hepsi için). */
     private fun sessionDialog() {
-        val options = listOf(0, 10, 15, 20, 30, 45, 60)
+        if (!Guard.hasPin(this)) {
+            needPinFirst("Tek seferde süre")
+            return
+        }
+        val options = listOf(0, 10, 15, 20, 30, 45, 60, 90, 120)
         val labels = options.map { if (it == 0) "Kapalı" else "$it dakika" }.toTypedArray()
         Guard.ask(this, "Tek seferde süre", force = true) {
             AlertDialog.Builder(this)
@@ -774,9 +820,9 @@ class MainActivity : Activity() {
                     d.dismiss()
                     showResult(
                         if (options[w] == 0) "⏱ Tek seferde süre kapatıldı."
-                        else "⏱ Kilitli uygulamalar ${options[w]} dakika açık kalınca kendiliğinden kapanır; tekrar açmak için şifre gerekir. " +
-                            "1 saat hiç kullanılmazsa süre sıfırlanır." +
-                            (if (!Guard.hasPin(this)) "\n\n⚠ Önce D-FON bölümünden 🔑 Kilit şifresi belirle, yoksa şifre sorulamaz." else "")
+                        else "⏱ Kilitli uygulamalar D-FON'daki düğmesinden şifresiz açılır, ${options[w]} dakika kullanılınca kendiliğinden kapanır; " +
+                            "bundan sonra düğmesi sadece şifreyle açar. 1 saat hiç kullanılmazsa süre baştan başlar. " +
+                            "(Uygulamaya özel süre: düğmesine basılı tut → ⏱ Tek seferde süre.)"
                     )
                 }
                 .setNegativeButton("Vazgeç", null)
@@ -824,7 +870,21 @@ class MainActivity : Activity() {
             opts += (if (AppLock.isLocked(this, pkg)) "🔓 Kilidi kaldır (her yerden açılsın)"
             else "🔒 Sadece D-FON'dan açılsın") to { toggleLock(pkg) }
             opts += "⏳ Günlük süre sınırı" to { limitDialog(pkg) }
-            opts += "⏱ Tek seferde süre (${Guard.sessionMin(this).let { if (it == 0) "kapalı" else "$it dk" }})" to { sessionDialog() }
+            if (AppLock.isLocked(this, pkg)) {
+                opts += "⏱ Tek seferde süre (${Guard.sessionMin(this, pkg).let { if (it == 0) "kapalı" else "$it dk" }})" to { appSessionDialog(pkg) }
+                val always = Guard.alwaysAsk(this, pkg)
+                opts += (if (always) "🔑 Her açılışta şifre: AÇIK (kapat)" else "🔑 Her açılışta şifre: KAPALI (aç)") to {
+                    if (!always && !Guard.hasPin(this)) needPinFirst("Her açılışta şifre")
+                    else Guard.ask(this, "$name: her açılışta şifre", force = true) {
+                        Guard.setAlwaysAsk(this, pkg, !always)
+                        refreshSections()
+                        showResult(
+                            if (!always) "🔑 $name artık her açılışta parmak izi/şifre ister."
+                            else "🔑 $name ilk açılışta şifre sormaz; ${Guard.sessionMin(this, pkg)} dk dolunca şifre ister."
+                        )
+                    }
+                }
+            }
         }
         opts += "🗑 Butonu kaldır" to {
             val remove = {
@@ -1122,6 +1182,11 @@ class MainActivity : Activity() {
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
         val target = lockedTarget(intent)
         if (target == null) {
+            superStart(intent, requestCode, options)
+            return
+        }
+        if (AppLock.hasPass(this, target)) {
+            // Düğmeden açılış: izin az önce verildi (şifre gerekiyorsa orada soruldu)
             superStart(intent, requestCode, options)
             return
         }
@@ -2652,7 +2717,7 @@ class MainActivity : Activity() {
                 "sesle, reklamla, bağlantıyla ya da ana ekrandan açılmaz.",
             "Ayarlar kilidi" to "Telefonun Ayarlar'ı sadece D-FON'dan parmak izi/şifre ile açılır.",
             "Silme koruması" to "D-FON ana ekranda basılı tutularak silinemez; kaldırmak şifreyle.",
-            "Tek seferde süre" to "Kilitli bir uygulama tek seferde kaç dakika açık kalsın; süre dolunca kapanır, şifreyle yeniden açılır.",
+            "Tek seferde süre" to "Kilitli uygulamalar D-FON'daki düğmesinden şifresiz açılır; bu süre kadar kullanılınca kapanır ve bundan sonra düğmesi sadece şifreyle açar. Uygulamaya özel süre: düğmesine basılı tut.",
             "İzinli uygulamalar" to "D-FON'un sesle açabileceği ve dosya gönderebileceği uygulamalar.",
             "İzinler" to "D-FON'un çalışması için gereken telefon izinleri.",
             "Widget teması" to "Ana ekrandaki namaz vakti widget'ının görünümü.",

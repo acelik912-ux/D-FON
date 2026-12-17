@@ -98,7 +98,7 @@ class FileTools(private val activity: Activity) {
         val i = pm.getLaunchIntentForPackage(app.pkg) ?: return "${app.label} açılamadı."
         i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (!tapped) Guard.lockedGate(activity, app.pkg, app.label) { activity.startActivity(i) }?.let { return it }
-        Guard.blockedReason(activity, app.pkg, app.label)?.let { return it }
+        Guard.blockedReason(activity, app.pkg, app.label, checkPin = !tapped)?.let { return it }
         AppLock.allow(activity, app.pkg)
         activity.onMain { activity.startActivity(i) }
         return "${app.label} açıldı."

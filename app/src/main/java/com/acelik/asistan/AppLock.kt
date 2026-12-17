@@ -42,6 +42,12 @@ object AppLock {
         prefs(c).edit().putString("izin_pkg", pkg).putLong("izin_zaman", System.currentTimeMillis()).apply()
     }
 
+    /** D-FON az önce bu uygulamaya geçiş izni verdi mi (izni harcamadan bakar). */
+    fun hasPass(c: Context, pkg: String): Boolean {
+        val p = prefs(c)
+        return p.getString("izin_pkg", null) == pkg && System.currentTimeMillis() - p.getLong("izin_zaman", 0) < 15_000
+    }
+
     internal fun takePass(c: Context, pkg: String): Boolean {
         val p = prefs(c)
         val ok = p.getString("izin_pkg", null) == pkg &&
@@ -109,7 +115,7 @@ class AppLockService : AccessibilityService() {
         val p = session ?: return
         if (sessionStart > 0) return
         val daily = if (Guard.limit(this, p) > 0) Guard.remainingMs(this, p) else Long.MAX_VALUE
-        val once = if (Guard.sessionMin(this) > 0) Guard.sessionRemainingMs(this, p) else Long.MAX_VALUE
+        val once = if (Guard.sessionMin(this, p) > 0) Guard.sessionRemainingMs(this, p) else Long.MAX_VALUE
         if (daily == Long.MAX_VALUE && once == Long.MAX_VALUE) return
         sessionStart = System.currentTimeMillis()
         handler.removeCallbacks(limitHit)
@@ -141,9 +147,9 @@ class AppLockService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_HOME)
         // YouTube gibi uygulamalar ana ekrana dönünce küçük ekranda oynamaya devam eder; onu da kapat
         handler.postDelayed({ closePip(p) }, 900)
-        if (Guard.sessionMin(this) > 0 && Guard.sessionRemainingMs(this, p) <= 1000) {
+        if (Guard.sessionMin(this, p) > 0 && Guard.sessionRemainingMs(this, p) <= 1000) {
             Guard.setNeedPin(this, p, true)
-            say("⏱ ${appName(p)}: ${Guard.sessionMin(this)} dakika doldu, kapattım. Tekrar açmak için şifre gerekiyor.")
+            say("⏱ ${appName(p)}: ${Guard.sessionMin(this, p)} dakika doldu, kapattım. Tekrar açmak için şifre gerekiyor.")
             Diag.log(this, "kilit", "Oturum süresi doldu: $p")
         } else {
             say("⏳ ${appName(p)} için bugünkü süre doldu.")

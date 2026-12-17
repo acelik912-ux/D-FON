@@ -233,6 +233,32 @@ object Guard {
     fun sessionMin(c: Context) = prefs(c).getInt("oturum_dk", 20)
     fun setSessionMin(c: Context, m: Int) = prefs(c).edit().putInt("oturum_dk", m).apply()
 
+    /** Bu uygulamaya özel tek seferde süre (dk); ayarlanmamışsa genel süre. 0 = kapalı. */
+    fun sessionMin(c: Context, pkg: String): Int {
+        val m = prefs(c).getInt("oturum_dk_$pkg", -1)
+        return if (m >= 0) m else sessionMin(c)
+    }
+    fun hasOwnSessionMin(c: Context, pkg: String) = prefs(c).getInt("oturum_dk_$pkg", -1) >= 0
+
+    /** m < 0: genel süreye dön. */
+    fun setSessionMin(c: Context, pkg: String, m: Int) {
+        val e = prefs(c).edit()
+        if (m < 0) e.remove("oturum_dk_$pkg") else e.putInt("oturum_dk_$pkg", m)
+        e.apply()
+    }
+
+    /**
+     * Düğmeye her dokunuşta şifre sorulsun mu? Kapalıysa ilk açılış serbesttir; şifre ancak
+     * tek seferde süre dolduktan sonra sorulur. Ayarlar, mağazalar ve tarayıcılarda varsayılan açık.
+     */
+    fun alwaysAsk(c: Context, pkg: String): Boolean {
+        val p = prefs(c)
+        val k = "her_sefer_$pkg"
+        return if (p.contains(k)) p.getBoolean(k, false)
+        else pkg == Protect.SETTINGS_PKG || pkg in Protect.ESCAPE_PKGS
+    }
+    fun setAlwaysAsk(c: Context, pkg: String, on: Boolean) = prefs(c).edit().putBoolean("her_sefer_$pkg", on).apply()
+
     private const val BREAK_MS = 60 * 60_000L
 
     fun sessionUsedMs(c: Context, pkg: String): Long {
@@ -248,7 +274,7 @@ object Guard {
     }
 
     fun sessionRemainingMs(c: Context, pkg: String): Long {
-        val m = sessionMin(c)
+        val m = sessionMin(c, pkg)
         if (m <= 0) return Long.MAX_VALUE / 4
         return m * 60_000L - sessionUsedMs(c, pkg)
     }
@@ -290,15 +316,15 @@ object Guard {
     }
 
     /** Sesle/yazıyla açma ve dosya gönderme için: uygulama şu an açılamıyorsa nedenini döner. */
-    fun blockedReason(c: Context, pkg: String, name: String): String? {
+    fun blockedReason(c: Context, pkg: String, name: String, checkPin: Boolean = true): String? {
         if (!AppLock.isLocked(c, pkg)) return null
         if (limit(c, pkg) > 0 && remainingMs(c, pkg) <= 0) {
             return "⏳ $name için bugünkü süre (${limit(c, pkg)} dk) doldu. Yarın yenilenir."
         }
         if (needPin(c, pkg)) {
-            return "⏱ $name için ${sessionMin(c)} dakikalık süre doldu. Açmak için D-FON'daki düğmesine dokunup şifreni gir."
+            return "⏱ $name için ${sessionMin(c, pkg)} dakikalık süre doldu. Açmak için D-FON'daki düğmesine dokunup şifreni gir."
         }
-        if (hasPin(c) && !authed()) {
+        if (checkPin && hasPin(c) && !authed()) {
             return "🔒 $name şifreyle kilitli. Açmak için D-FON'daki düğmesine dokunup şifreni gir."
         }
         return null

@@ -134,6 +134,12 @@ object Protect {
         val lim = Guard.limit(c, pkg)
         append("\n⏳ Bugün: $used dk")
         if (lim > 0) append(" / $lim dk")
+        val once = Guard.sessionMin(c, pkg)
+        when {
+            Guard.needPin(c, pkg) -> append("\n🔑 $once dk doldu: şimdi şifreyle açılır")
+            Guard.alwaysAsk(c, pkg) -> append("\n🔑 Her açılışta şifre sorar")
+            once > 0 -> append("\n⏱ Tek seferde $once dk (kalan ${(Guard.sessionRemainingMs(c, pkg) / 60_000).coerceAtLeast(0)} dk), sonra şifre")
+        }
     }
 }
 
