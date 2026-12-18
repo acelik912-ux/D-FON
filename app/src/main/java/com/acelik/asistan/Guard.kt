@@ -10,15 +10,14 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import java.security.MessageDigest
-import java.security.SecureRandom
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
  * Kilit şifresi (PIN / parmak izi) ve kilitli uygulamalar için günlük süre sınırı.
- * Şifre telefonda, tuzlanmış özet (SHA-256) olarak saklanır; düz hali tutulmaz.
+ * Şifre telefonda PBKDF2 (tuzlu, 120.000 tur) özeti olarak ayrı bir dosyada saklanır (PinStore);
+ * düz hali tutulmaz, Android yedeğine ve D-FON yedek dosyasına girmez.
  */
 object Guard {
 
@@ -26,41 +25,22 @@ object Guard {
 
     // ---------------- şifre ----------------
 
-    fun hasPin(c: Context) = prefs(c).contains("pin_ozet")
-
-    private fun hash(salt: String, pin: String): String =
-        MessageDigest.getInstance("SHA-256").digest((salt + pin).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
-
-    fun setPin(c: Context, pin: String?) {
-        val e = prefs(c).edit()
-        if (pin == null) {
-            e.remove("pin_ozet").remove("pin_tuz")
-        } else {
-            val salt = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
-            e.putString("pin_tuz", salt).putString("pin_ozet", hash(salt, pin))
-        }
-        e.apply()
-    }
-
-    fun checkPin(c: Context, pin: String): Boolean {
-        val p = prefs(c)
-        val salt = p.getString("pin_tuz", null) ?: return false
-        return hash(salt, pin) == p.getString("pin_ozet", null)
-    }
+    fun hasPin(c: Context) = PinStore.hasPin(c)
 
     fun biometricOn(c: Context) = prefs(c).getBoolean("biyometrik", true)
 
     @Volatile
     private var authedUntil = 0L
-    private var wrong = 0
-    private var blockedUntil = 0L
 
     /** Şifre az önce (1 dakika içinde) doğrulandı mı? */
     fun authed() = System.currentTimeMillis() < authedUntil
     private fun markAuthed() {
         authedUntil = System.currentTimeMillis() + 60_000
-        wrong = 0
+    }
+
+    private fun waitText(ms: Long): String {
+        val sec = ms / 1000 + 1
+        return if (sec < 60) "$sec sn" else "${(sec + 59) / 60} dk"
     }
 
     /**
@@ -83,6 +63,7 @@ object Guard {
             prompt.authenticate(CancellationSignal(), exec, object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
                     markAuthed()
+                    PinStore.resetFails(a)
                     ok()
                 }
 
@@ -103,9 +84,9 @@ object Guard {
 
     private fun pinDialog(a: Activity, title: String, ok: () -> Unit) {
         if (a.isFinishing) return
-        val wait = blockedUntil - System.currentTimeMillis()
+        val wait = PinStore.waitMs(a)
         if (wait > 0) {
-            Toast.makeText(a, "Çok fazla yanlış deneme. ${wait / 1000 + 1} sn bekle.", Toast.LENGTH_LONG).show()
+            Toast.makeText(a, "Çok fazla yanlış deneme. ${waitText(wait)} bekle.", Toast.LENGTH_LONG).show()
             return
         }
         val field = pinField(a, "Şifre")
@@ -117,14 +98,25 @@ object Guard {
             .setTitle("🔑 $title")
             .setView(box)
             .setPositiveButton("Tamam") { _, _ ->
-                if (checkPin(a, field.text.toString())) {
-                    markAuthed()
-                    ok()
-                } else {
-                    wrong++
-                    if (wrong >= 5) { blockedUntil = System.currentTimeMillis() + 30_000; wrong = 0 }
-                    Toast.makeText(a, "Yanlış şifre", Toast.LENGTH_SHORT).show()
-                }
+                val pin = field.text.toString()
+                val ctx = a.applicationContext
+                // PBKDF2 yavaştır (bilerek): ekran donmasın diye arka planda
+                Thread {
+                    val r = PinStore.check(ctx, pin)
+                    a.runOnUiThread {
+                        when (r) {
+                            is PinStore.Result.Ok -> { markAuthed(); ok() }
+                            is PinStore.Result.Wrong -> Toast.makeText(
+                                a,
+                                if (r.waitMs > 0) "Yanlış şifre. Çok fazla yanlış deneme: ${waitText(r.waitMs)} bekle." else "Yanlış şifre",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            is PinStore.Result.Locked -> Toast.makeText(
+                                a, "Çok fazla yanlış deneme. ${waitText(r.waitMs)} bekle.", Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }.start()
             }
             .setNegativeButton("Vazgeç", null)
             .show()
@@ -140,7 +132,7 @@ object Guard {
                 .setItems(arrayOf("Şifreyi değiştir", "Şifreyi kaldır", if (bio) "Parmak izini kapat" else "Parmak izini aç")) { _, w ->
                     when (w) {
                         0 -> newPin(a, done)
-                        1 -> { setPin(a, null); done("🔓 Kilit şifresi kaldırıldı.") }
+                        1 -> { PinStore.set(a, null); done("🔓 Kilit şifresi kaldırıldı.") }
                         else -> {
                             prefs(a).edit().putBoolean("biyometrik", !bio).apply()
                             done(if (bio) "Parmak izi kapatıldı; sadece şifre sorulacak." else "Parmak izi açıldı.")
@@ -175,7 +167,13 @@ object Guard {
                 when {
                     a1.length !in 4..8 -> done("Şifre 4-8 rakam olmalı; kaydedilmedi.")
                     a1 != p2.text.toString() -> done("İki şifre aynı değil; kaydedilmedi.")
-                    else -> { setPin(a, a1); markAuthed(); done("🔑 Kilit şifresi kaydedildi.") }
+                    else -> {
+                        val ctx = a.applicationContext
+                        Thread {
+                            PinStore.set(ctx, a1)
+                            a.runOnUiThread { markAuthed(); done("🔑 Kilit şifresi kaydedildi.") }
+                        }.start()
+                    }
                 }
             }
             .setNegativeButton("Vazgeç", null)
@@ -252,6 +250,7 @@ object Guard {
      * tek seferde süre dolduktan sonra sorulur. Ayarlar, mağazalar ve tarayıcılarda varsayılan açık.
      */
     fun alwaysAsk(c: Context, pkg: String): Boolean {
+        if (pkg in Protect.STORE_PKGS) return true   // mağazalar: değiştirilemez
         val p = prefs(c)
         val k = "her_sefer_$pkg"
         return if (p.contains(k)) p.getBoolean(k, false)
@@ -307,7 +306,6 @@ object Guard {
                 if (r != null) {
                     Toast.makeText(a, r, Toast.LENGTH_LONG).show()
                 } else {
-                    if (pkg in Protect.STORE_PKGS) Protect.allowInstall(a)
                     AppLock.allow(a, pkg)
                     try { go() } catch (e: Exception) { Toast.makeText(a, "$name açılamadı.", Toast.LENGTH_SHORT).show() }
                 }

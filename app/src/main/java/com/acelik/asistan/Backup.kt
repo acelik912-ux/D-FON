@@ -21,9 +21,18 @@ object Backup {
     const val REQ_LOAD = 52
     private val FILES = listOf("dfon", "namaz", "kilit")
 
-    /** Geçici durumlar yedeğe girmez. */
-    private fun skip(key: String) = key.startsWith("kul_") || key.startsWith("ek_") ||
-        key in setOf("izin_pkg", "izin_zaman", "biz_aldik", "bizim_mod", "geri_al", "son_ezan", "son_olay")
+    /**
+     * Yedeğe girmeyen ve geri yüklemede dokunulmayan anahtarlar: geçici durumlar ile güvenlik kayıtları.
+     * Kilit şifresi zaten ayrı bir dosyada (kilit_sifre) ve yedeğe hiç girmez; eski sürümlerin yedek
+     * dosyalarındaki şifre özeti (pin_ozet/pin_tuz) de geri yüklenmez, böylece eski bir yedekle şifre
+     * değiştirilemez. Kısa süreli izinler (geçiş, yükleme, kaldırma) da yedekten gelmez.
+     */
+    internal fun skip(key: String) = key.startsWith("kul_") || key.startsWith("ek_") ||
+        key.startsWith("oturum_kul_") || key.startsWith("oturum_son_") ||
+        key in setOf(
+            "izin_pkg", "izin_zaman", "biz_aldik", "bizim_mod", "geri_al", "son_ezan", "son_olay",
+            "pin_ozet", "pin_tuz", "yukleme_izin", "kaldir_izin", "yeni_kilitli", "bilinen_paketler", "bilinen_zaman",
+        )
 
     fun toJson(c: Context): String {
         val root = JSONObject().put("v", 1).put("surum", Diag.version(c)).put("tarih", System.currentTimeMillis())
@@ -60,6 +69,7 @@ object Backup {
             val e = sp.edit()
             for (k in sp.all.keys) if (!skip(k)) e.remove(k)
             for (k in o.keys()) {
+                if (skip(k)) continue
                 val item = o.getJSONObject(k)
                 when (item.getString("t")) {
                     "b" -> e.putBoolean(k, item.getBoolean("v"))
@@ -87,11 +97,14 @@ object Backup {
                     "Uygulamayı silmen ya da telefon değiştirmen gerekirse bu dosyadan geri yüklersin."
             )
             .setPositiveButton("Yedek al") { _, _ ->
-                val name = "D-FON-yedek-" + SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) + ".json"
-                val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, name)
-                @Suppress("DEPRECATION")
-                a.startActivityForResult(i, REQ_SAVE)
+                // Yedek, kilit ayarlarını da dışarı çıkarır: şifre varsa sorulur
+                Guard.ask(a, "Yedek al", force = true) {
+                    val name = "D-FON-yedek-" + SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) + ".json"
+                    val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/json").putExtra(Intent.EXTRA_TITLE, name)
+                    @Suppress("DEPRECATION")
+                    a.startActivityForResult(i, REQ_SAVE)
+                }
             }
             .setNeutralButton("Geri yükle") { _, _ ->
                 Guard.ask(a, "Yedekten geri yükle", force = true) {

@@ -90,6 +90,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Eski (SHA-256) şifre kaydını şifre değişmeden PBKDF2'ye çevir; yavaş olduğu için arka planda
+        val appCtx = applicationContext
+        Thread { try { PinStore.migrate(appCtx) } catch (ignored: Exception) {} }.start()
         phone = PhoneTools(this)
         files = FileTools(this)
         engine = CommandEngine(phone, files, ClockTools(this), this, ContactTools(this))
@@ -178,7 +181,9 @@ class MainActivity : Activity() {
         if (::prayerRow.isInitialized) refreshPrayerCard()
         if (::sectionsBox.isInitialized) {
             setupAdBlockOnce()
+            Protect.scanNewApps(this)
             reviewNewLocked()
+            updateAdBlockTile()
             refreshSections()
             if (AppLock.locked(this).isNotEmpty() && !AppLock.serviceEnabled(this)) {
                 showResult("⚠ Uygulama kilidi çalışmıyor: Erişilebilirlik → Yüklü uygulamalar → \"D-FON Uygulama Kilidi\"ni aç.")
@@ -552,7 +557,7 @@ class MainActivity : Activity() {
             tile("🔒", "Uygulama kilitle") { lockPicker() },
             tile("⚙️", "Ayarlar kilidi") { settingsLockMenu() },
             tile("🛡", "Silme koruması") { protectMenu() },
-            tile("🚫", "Reklamdan indirme") { adBlockMenu() },
+            tile("🚫", "Reklamdan indirme") { adBlockMenu() }.also { adBlockTile = it },
             tile("⏱", "Tek seferde süre") { sessionDialog() },
             tile("✅", "İzinli uygulamalar") { showAppPicker() },
             tile("🔐", "İzinler") { showPermissions() },
@@ -767,13 +772,19 @@ class MainActivity : Activity() {
             }
             return
         }
-        // İlk açılış serbest (süre dolunca şifre ister); "her açılışta şifre" seçilmişse hep sorar
-        val go = {
-            // Mağazayı şifreyle D-FON'dan açan, 15 dk uygulama yükleyebilir
-            if (app.pkg in Protect.STORE_PKGS) Protect.allowInstall(this)
-            showResult(files.openApp(app, true))
+        // Mağazalar: her seferinde şifre (az önce girilmiş olsa bile); şifre yoksa açılmaz.
+        // Mağazayı açmak yükleme izni VERMEZ (o sadece 🚫 menüsünden bilerek verilir).
+        if (app.pkg in Protect.STORE_PKGS) {
+            if (!Guard.hasPin(this)) {
+                needPinFirst("${app.label} (mağaza)")
+                return
+            }
+            Guard.ask(this, "${app.label} (mağaza)", force = true) { showResult(files.openApp(app, true)) }
+            return
         }
-        if (Guard.alwaysAsk(this, app.pkg)) Guard.ask(this, app.label) { go() } else go()
+        // İlk açılış serbest (süre dolunca şifre ister); "her açılışta şifre" seçilmişse hep sorar
+        if (Guard.alwaysAsk(this, app.pkg)) Guard.ask(this, app.label) { showResult(files.openApp(app, true)) }
+        else showResult(files.openApp(app, true))
     }
 
     /** Bu uygulamaya özel tek seferde süre. */
@@ -880,7 +891,7 @@ class MainActivity : Activity() {
             if (AppLock.isLocked(this, pkg)) {
                 opts += "⏱ Tek seferde süre (${Guard.sessionMin(this, pkg).let { if (it == 0) "kapalı" else "$it dk" }})" to { appSessionDialog(pkg) }
                 val always = Guard.alwaysAsk(this, pkg)
-                opts += (if (always) "🔑 Her açılışta şifre: AÇIK (kapat)" else "🔑 Her açılışta şifre: KAPALI (aç)") to {
+                if (pkg !in Protect.STORE_PKGS) opts += (if (always) "🔑 Her açılışta şifre: AÇIK (kapat)" else "🔑 Her açılışta şifre: KAPALI (aç)") to {
                     if (!always && !Guard.hasPin(this)) needPinFirst("Her açılışta şifre")
                     else Guard.ask(this, "$name: her açılışta şifre", force = true) {
                         Guard.setAlwaysAsk(this, pkg, !always)
@@ -1122,7 +1133,7 @@ class MainActivity : Activity() {
         showResult(
             "🚫 Reklamdan indirme engeli açıldı: ${stores.joinToString { appLabel(it) }} artık reklamdan, bağlantıdan " +
                 "ya da ana ekrandan açılmaz; sadece D-FON'daki düğmesinden şifreyle açılır. İzinsiz APK yükleme penceresi kapanır, " +
-                "yine de yüklenen yeni uygulama hemen kilitlenir.\n\nSen bir APK yükleyeceksen: D-FON bölümü → 🚫 Reklamdan indirme → 15 dk izin." +
+                "yine de yüklenen yeni uygulama hemen kilitlenir.\n\nSen bir APK yükleyeceksen: D-FON bölümü → 🚫 Reklamdan indirme → 15 dk APK izni." +
                 (if (!Guard.hasPin(this)) "\n\n⚠ Kilit şifresi yok: D-FON'u açan herkes mağazayı açabilir. 🔑 Kilit şifresi belirle." else "")
         )
         if (!AppLock.serviceEnabled(this)) lockSetupDialog()
@@ -1137,18 +1148,48 @@ class MainActivity : Activity() {
         list.forEach { ensureButton(it) }
         val names = list.joinToString { appLabel(it) }
         AlertDialog.Builder(this)
-            .setTitle("📥 İzinsiz yüklenen uygulama")
+            .setTitle("📥 Yeni yüklenen uygulama")
             .setMessage(
-                "$names yüklenmiş (reklamdan ya da başka bir yerden). Açılamasın diye kilitledim; " +
-                    "sadece D-FON'dan şifreyle açılır, düğmesi \"$LOCKED_SECTION\" bölümünde.\n\nSilinsin mi?"
+                "$names yeni yüklendi. Reklamdan ya da izinsiz gelmiş olabilir diye kilitledim; " +
+                    "sadece D-FON'dan şifreyle açılır, düğmesi \"$LOCKED_SECTION\" bölümünde.\n\n" +
+                    "Sen yüklediysen kilidini şifreyle açabilirsin."
             )
             .setPositiveButton("🗑 Sil") { _, _ ->
                 list.forEach { p ->
                     try { startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$p"))) } catch (ignored: Exception) {}
                 }
             }
+            .setNeutralButton("🔓 Kilidi aç") { _, _ ->
+                if (!Guard.hasPin(this)) {
+                    needPinFirst("Kilidi açmak")
+                } else {
+                    Guard.ask(this, "$names: kilidi aç", force = true) {
+                        list.forEach {
+                            AppLock.setLocked(this, it, false)
+                            Guard.setAlwaysAsk(this, it, false)
+                        }
+                        refreshSections()
+                        showResult("🔓 $names artık her yerden açılır.")
+                    }
+                }
+            }
             .setNegativeButton("Kilitli kalsın", null)
             .show()
+    }
+
+    private var adBlockTile: TextView? = null
+    private val adBlockTick = Runnable { updateAdBlockTile() }
+
+    /** 🚫 düğmesinde APK yükleme izninin kalan süresi; süre bitince kendiliğinden eski haline döner. */
+    private fun updateAdBlockTile() {
+        val t = adBlockTile ?: return
+        t.removeCallbacks(adBlockTick)
+        if (Protect.installAllowed(this)) {
+            setTileText(t, "📥", "APK izni ${Protect.installLeftMin(this) + 1} dk")
+            t.postDelayed(adBlockTick, 30_000)
+        } else {
+            setTileText(t, "🚫", "Reklamdan indirme")
+        }
     }
 
     private fun isInstalled(pkg: String) = try { packageManager.getApplicationInfo(pkg, 0); true } catch (e: Exception) { false }
@@ -1162,24 +1203,33 @@ class MainActivity : Activity() {
                 append(if (AppLock.isLocked(this@MainActivity, it)) "🔒 " else "🔓 ").append(appLabel(it)).append('\n')
             }
             append(if (AppLock.serviceEnabled(this@MainActivity)) "✅ Kilit servisi çalışıyor\n" else "⚠ Kilit servisi kapalı (Erişilebilirlik)\n")
-            append("\nReklam ya da bağlantı mağazayı açamaz; APK \"Yükle\" penceresi kapanır; yine de yüklenen yeni uygulama hemen kilitlenir.")
-            if (Protect.installAllowed(this@MainActivity)) append("\n\n📥 Yükleme izni: $left dk kaldı")
+            append("\nReklam ya da bağlantı mağazayı açamaz; mağaza sadece D-FON'dan şifreyle açılır. ")
+            append("İndirilen APK'nın \"Yükle\" penceresi kapanır. Yeni yüklenen her uygulama (izin olsa da) kilitlenir; kilidini şifreyle açarsın.")
+            append(
+                if (Protect.installAllowed(this@MainActivity)) "\n\n📥 APK yükleme izni AÇIK: $left dk kaldı, sonra kendiliğinden kapanır."
+                else "\n\n📥 APK yükleme izni: kapalı"
+            )
         }
         val b = AlertDialog.Builder(this)
             .setTitle("🚫 Reklamdan indirme engeli")
             .setMessage(status)
             .setNegativeButton("Tamam", null)
         if (on) {
-            b.setPositiveButton(if (Protect.installAllowed(this)) "İzni bitir" else "📥 15 dk yükleme izni") { _, _ ->
+            b.setPositiveButton(if (Protect.installAllowed(this)) "İzni bitir" else "📥 15 dk APK izni") { _, _ ->
                 if (Protect.installAllowed(this)) {
                     Protect.stopInstallPass(this)
+                    updateAdBlockTile()
                     showResult("📥 Yükleme izni bitti.")
                 } else if (!Guard.hasPin(this)) {
                     needPinFirst("Yükleme izni")
                 } else {
-                    Guard.ask(this, "15 dk uygulama yükleme izni", force = true) {
+                    Guard.ask(this, "15 dk APK yükleme izni", force = true) {
                         Protect.allowInstall(this)
-                        showResult("📥 15 dakika boyunca APK yükleyebilir, mağazadan indirebilirsin; yüklenenler kilitlenmez.")
+                        updateAdBlockTile()
+                        showResult(
+                            "📥 15 dakika boyunca APK'nın \"Yükle\" penceresi kapatılmaz. Süre kendiliğinden biter " +
+                                "(kalan süre 🚫 düğmesinde yazar). Yüklediğin uygulama yine kilitlenir; D-FON'a dönünce kilidini açabilirsin."
+                        )
                     }
                 }
             }
@@ -2824,8 +2874,8 @@ class MainActivity : Activity() {
                 "sesle, reklamla, bağlantıyla ya da ana ekrandan açılmaz.",
             "Ayarlar kilidi" to "Telefonun Ayarlar'ı sadece D-FON'dan parmak izi/şifre ile açılır.",
             "Silme koruması" to "D-FON ana ekranda basılı tutularak silinemez; kaldırmak şifreyle.",
-            "Reklamdan indirme" to "Reklam ya da bağlantı Play Store/Galaxy Store'u açamaz, indirilen APK'nın Yükle penceresi kapanır, " +
-                "yine de yüklenen yeni uygulama hemen kilitlenir. APK yükleyeceksen buradan şifreyle 15 dk izin al.",
+            "Reklamdan indirme" to "Reklam ya da bağlantı Play Store/Galaxy Store'u açamaz; mağaza sadece D-FON'dan her seferinde şifreyle açılır. " +
+                "İndirilen APK'nın Yükle penceresi kapanır; yeni yüklenen her uygulama kilitlenir. APK yükleyeceksen buradan şifreyle 15 dk izin al.",
             "Tek seferde süre" to "Kilitli uygulamalar D-FON'daki düğmesinden şifresiz açılır; bu süre kadar kullanılınca kapanır ve bundan sonra düğmesi sadece şifreyle açar. Uygulamaya özel süre: düğmesine basılı tut.",
             "İzinli uygulamalar" to "D-FON'un sesle açabileceği ve dosya gönderebileceği uygulamalar.",
             "İzinler" to "D-FON'un çalışması için gereken telefon izinleri.",

@@ -48,6 +48,17 @@ object AppLock {
         return p.getString("izin_pkg", null) == pkg && System.currentTimeMillis() - p.getLong("izin_zaman", 0) < 15_000
     }
 
+    /** Bekleyen geçiş izni hangi uygulama için (yoksa null). */
+    internal fun passTarget(c: Context): String? {
+        val p = prefs(c)
+        if (System.currentTimeMillis() - p.getLong("izin_zaman", 0) >= 15_000) return null
+        return p.getString("izin_pkg", null)
+    }
+
+    internal fun clearPass(c: Context) {
+        prefs(c).edit().remove("izin_pkg").remove("izin_zaman").apply()
+    }
+
     internal fun takePass(c: Context, pkg: String): Boolean {
         val p = prefs(c)
         val ok = p.getString("izin_pkg", null) == pkg &&
@@ -82,18 +93,18 @@ class AppLockService : AccessibilityService() {
     }
 
     /**
-     * Reklamdan indirme engelinin son kalesi: izin yokken yeni bir uygulama yüklenirse
-     * hemen kilitlenir (sadece D-FON'dan şifreyle açılır). Güncellemeler etkilenmez.
+     * Reklamdan indirme engelinin son kalesi: yeni bir uygulama yüklenirse (engel açıkken) hemen
+     * kilitlenir; sadece D-FON'dan şifreyle açılır. Yükleme izni bunu atlatmaz. Güncellemeler
+     * (EXTRA_REPLACING) yeni kurulum sayılmaz; D-FON ve sistem uygulamaları kilitlenmez.
      */
     private val installs = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            if (i.action != Intent.ACTION_PACKAGE_ADDED || i.data?.scheme != "package") return
             if (i.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
-            val p = i.data?.schemeSpecificPart ?: return
-            if (p == packageName || !Protect.adBlockOn(c) || Protect.installAllowed(c)) return
-            AppLock.setLocked(c, p, true)
-            Guard.setAlwaysAsk(c, p, true)
-            Protect.addNewLocked(c, p)
-            Diag.log(c, "kilit", "İzinsiz yüklenen uygulama kilitlendi: $p")
+            val p = i.data?.schemeSpecificPart
+            if (!Protect.validPackage(p)) return
+            Protect.lockNewApp(c, p)
+            Protect.rememberPackage(c, p!!)
         }
     }
 
@@ -116,6 +127,12 @@ class AppLockService : AccessibilityService() {
         } catch (ignored: Exception) {
         }
         Diag.log(this, "kilit", "Erişilebilirlik servisi bağlandı")
+        // Telefon açılırken ya da servis kapalıyken kaçan kurulumlar; eski şifre kaydının dönüşümü
+        val app = applicationContext
+        Thread {
+            try { PinStore.migrate(app) } catch (ignored: Exception) {}
+            try { Protect.scanNewApps(app) } catch (ignored: Exception) {}
+        }.start()
     }
 
     override fun onDestroy() {
@@ -391,6 +408,10 @@ class AppLockService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val prev = lastReal
         if (isRealApp(pkg)) {
+            // D-FON'un verdiği geçiş izni sadece hedef uygulama için: araya başka bir uygulama
+            // girerse (ör. reklam) izin iptal olur, o uygulama izni "ödünç" alamaz
+            val target = AppLock.passTarget(this)
+            if (target != null && target != pkg && pkg != packageName) AppLock.clearPass(this)
             // Kilitli uygulama küçük ekranda oynuyorsa süresi saymaya devam eder
             if (pkg != session && !(session != null && pipBounds(session) != null)) endSession()
             lastReal = pkg
@@ -400,7 +421,7 @@ class AppLockService : AccessibilityService() {
         // D-FON'dan açılmış bir uygulamadan çıkıldıktan sonra 10 sn içinde AYNI uygulamaya geri dönmek serbest.
         // Başka bir uygulamadan gelen reklam/bağlantı (ör. oyun → Play Store, YouTube → Chrome) kilitli
         // uygulamayı asla açamaz: o uygulama da D-FON'dan açılmalı.
-        val inSession = opened[pkg]?.let { now - it < GRACE_MS } == true
+        val inSession = inGrace(pkg, now)
         if (AppLock.takePass(this, pkg) || inSession) {
             if (Guard.needPin(this, pkg)) {
                 performGlobalAction(GLOBAL_ACTION_HOME)
@@ -446,11 +467,15 @@ class AppLockService : AccessibilityService() {
         // Sessiz engel: hiçbir yazı çıkmaz (kimse D-FON'a yönlendirilmez)
     }
 
+    /** Çıkıldıktan sonra 10 sn içinde aynı uygulamaya dönüş payı (mağazalarda yok). */
+    private fun inGrace(pkg: String, now: Long) =
+        !Protect.noGrace(pkg) && opened[pkg]?.let { now - it < GRACE_MS } == true
+
     /** Kilitli uygulama izinsiz olarak hâlâ önde mi? */
     private fun stillBlocked(pkg: String): Boolean {
         if (rootInActiveWindow?.packageName?.toString() != pkg) return false
         val now = System.currentTimeMillis()
-        return session != pkg && opened[pkg]?.let { now - it < GRACE_MS } != true && !AppLock.hasPass(this, pkg)
+        return session != pkg && !inGrace(pkg, now) && !AppLock.hasPass(this, pkg)
     }
 
     private val storeCheck = Runnable {

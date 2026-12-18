@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12 ve sonrası: Google yedeği ve telefondan telefona aktarım.
+  Kilit şifresinin özeti ve yanlış deneme sayacı (kilit_sifre.xml) hiçbir yere çıkmaz.
+  Diğer ayarlar eskisi gibi yedeklenir.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="kilit_sifre.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="kilit_sifre.xml" />
+    </device-transfer>
+</data-extraction-rules>

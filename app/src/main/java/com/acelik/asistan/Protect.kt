@@ -63,7 +63,11 @@ object Protect {
     fun adBlockOn(c: Context) = prefs(c).getBoolean("reklam_engel", true)
     fun setAdBlock(c: Context, on: Boolean) = prefs(c).edit().putBoolean("reklam_engel", on).apply()
 
-    /** Şifreyle verilen kısa yükleme izni (ör. mağazayı D-FON'dan açınca 15 dk). */
+    /**
+     * Şifreyle, sadece 🚫 menüsünden bilerek verilen kısa yükleme izni. Bu süre boyunca indirilen
+     * APK'nın "Yükle" penceresi kapatılmaz. Yeni yüklenen uygulamalar yine de kilitlenir.
+     * Mağazayı açmak bu izni vermez.
+     */
     fun allowInstall(c: Context, min: Int = 15) =
         prefs(c).edit().putLong("yukleme_izin", System.currentTimeMillis() + min * 60_000L).apply()
     fun installAllowed(c: Context) = System.currentTimeMillis() < prefs(c).getLong("yukleme_izin", 0)
@@ -75,6 +79,72 @@ object Protect {
     fun addNewLocked(c: Context, pkg: String) =
         prefs(c).edit().putStringSet("yeni_kilitli", HashSet(newLocked(c)) + pkg).apply()
     fun clearNewLocked(c: Context) = prefs(c).edit().remove("yeni_kilitli").apply()
+
+    private val PKG_RE = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+
+    /** Paket adı biçim olarak geçerli mi (yayından gelen veriye körü körüne güvenmemek için). */
+    fun validPackage(pkg: String?) = pkg != null && pkg.length <= 255 && PKG_RE.matches(pkg)
+
+    /**
+     * Yeni kurulan uygulamayı kilitler (engel açıkken). Güncellemeler buraya hiç gelmez.
+     * D-FON'un kendisi ve sistem uygulamaları kilitlenmez. Yükleme izni bunu ATLATMAZ.
+     * @return kilitlendiyse true
+     */
+    fun lockNewApp(c: Context, pkg: String?): Boolean {
+        if (!adBlockOn(c) || !validPackage(pkg) || pkg == c.packageName) return false
+        val ai = try { c.packageManager.getApplicationInfo(pkg!!, 0) } catch (e: Exception) { return false }
+        if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) return false
+        if (AppLock.isLocked(c, pkg!!) && pkg !in newLocked(c)) {
+            // Zaten kilitliyse (ör. silinip yeniden yüklendi) sadece listeye ekle
+            return false
+        }
+        AppLock.setLocked(c, pkg, true)
+        Guard.setAlwaysAsk(c, pkg, true)
+        addNewLocked(c, pkg)
+        Diag.log(c, "kilit", "Yeni yüklenen uygulama kilitlendi: $pkg")
+        return true
+    }
+
+    private fun launcherPackages(c: Context): Set<String> = try {
+        c.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0
+        ).map { it.activityInfo.packageName }.toHashSet()
+    } catch (e: Exception) {
+        emptySet()
+    }
+
+    /**
+     * Kilit servisi kapalıyken (ör. telefon açılırken) kaçan kurulumları yakalar: ana ekrandaki
+     * uygulamaları son bilinen listeyle karşılaştırır. İlk çalıştırmada sadece listeyi kaydeder.
+     */
+    fun scanNewApps(c: Context) {
+        synchronized(this) {
+            val now = launcherPackages(c)
+            if (now.isEmpty()) return
+            val p = prefs(c)
+            val known = p.getStringSet("bilinen_paketler", null)
+            val since = p.getLong("bilinen_zaman", 0L)
+            p.edit().putStringSet("bilinen_paketler", HashSet(now)).putLong("bilinen_zaman", System.currentTimeMillis()).apply()
+            if (known == null || !adBlockOn(c)) return
+            for (pkg in now - known) {
+                // Simgesi sonradan görünür olan eski uygulamaları yeni sayma
+                val first = try { c.packageManager.getPackageInfo(pkg, 0).firstInstallTime } catch (e: Exception) { 0L }
+                if (first >= since - 60_000L) lockNewApp(c, pkg)
+            }
+        }
+    }
+
+    /** Yayından gelen yeni paketi bilinen listeye ekler (tarama iki kez kilitlemesin). */
+    fun rememberPackage(c: Context, pkg: String) {
+        synchronized(this) {
+            val p = prefs(c)
+            val known = p.getStringSet("bilinen_paketler", null) ?: return
+            p.edit().putStringSet("bilinen_paketler", HashSet(known) + pkg).apply()
+        }
+    }
+
+    /** Mağazalarda "çıkınca 10 sn geri dönme" payı yok: her açılış D-FON'dan şifreyle olmalı. */
+    fun noGrace(pkg: String) = pkg in STORE_PKGS
 
     // ---------------- ayarlar kilidi ----------------
 
