@@ -88,6 +88,8 @@ class AppLockService : AccessibilityService() {
             when (i.action) {
                 Intent.ACTION_SCREEN_OFF -> { pauseCount(); opened.clear() }
                 Intent.ACTION_USER_PRESENT -> resumeCount()
+                // Kilit ekranı yoksa (ya da hemen açıldıysa) USER_PRESENT hiç gelmez: sayaç durmuş kalıyordu
+                Intent.ACTION_SCREEN_ON -> if (!keyguardLocked()) resumeCount()
             }
         }
     }
@@ -119,6 +121,7 @@ class AppLockService : AccessibilityService() {
         }
         val f = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_USER_PRESENT)
         }
         try {
@@ -127,6 +130,8 @@ class AppLockService : AccessibilityService() {
         } catch (ignored: Exception) {
         }
         Diag.log(this, "kilit", "Erişilebilirlik servisi bağlandı")
+        handler.removeCallbacks(watchdog)
+        handler.postDelayed(watchdog, WATCH_MS)
         // Telefon açılırken ya da servis kapalıyken kaçan kurulumlar; eski şifre kaydının dönüşümü
         val app = applicationContext
         Thread {
@@ -136,6 +141,8 @@ class AppLockService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(watchdog)
+        handler.removeCallbacks(enforceCheck)
         pauseCount()
         try { unregisterReceiver(screen) } catch (ignored: Exception) {}
         try { unregisterReceiver(installs) } catch (ignored: Exception) {}
@@ -187,6 +194,9 @@ class AppLockService : AccessibilityService() {
         performGlobalAction(GLOBAL_ACTION_HOME)
         // YouTube gibi uygulamalar ana ekrana dönünce küçük ekranda oynamaya devam eder; onu da kapat
         handler.postDelayed({ closePip(p) }, 900)
+        // Arka planda da kalmasın: son uygulamalardan kaldır, sonra işlemini durdur
+        handler.postDelayed({ removeFromRecents(p) }, 2600)
+        handler.postDelayed({ killInBackground(p) }, 5200)
         if (Guard.sessionMin(this, p) > 0 && Guard.sessionRemainingMs(this, p) <= 1000) {
             Guard.setNeedPin(this, p, true)
             say("⏱ ${appName(p)}: ${Guard.sessionMin(this, p)} dakika doldu, kapattım. Tekrar açmak için şifre gerekiyor.")
@@ -392,6 +402,9 @@ class AppLockService : AccessibilityService() {
             // Mağazanın reklamdan açılan "Yükle" penceresi bazen ayrı bir pencere olarak gelir
             handler.removeCallbacks(storeCheck)
             handler.postDelayed(storeCheck, 120)
+            // Pencere değişti ama uygulama olayı gelmeyebilir (küçük ekran, üstte açılıp kapanan panel)
+            handler.removeCallbacks(enforceCheck)
+            handler.postDelayed(enforceCheck, 250)
             return
         }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
@@ -417,7 +430,11 @@ class AppLockService : AccessibilityService() {
             lastReal = pkg
         }
         if (!AppLock.isLocked(this, pkg)) return
-        if (session == pkg) { opened[pkg] = now; return }
+        if (session == pkg) {
+            opened[pkg] = now
+            resumeCount()   // sayaç bir yerde durmuş kaldıysa yeniden başlar (çalışıyorsa bir şey yapmaz)
+            return
+        }
         // D-FON'dan açılmış bir uygulamadan çıkıldıktan sonra 10 sn içinde AYNI uygulamaya geri dönmek serbest.
         // Başka bir uygulamadan gelen reklam/bağlantı (ör. oyun → Play Store, YouTube → Chrome) kilitli
         // uygulamayı asla açamaz: o uygulama da D-FON'dan açılmalı.
@@ -465,6 +482,169 @@ class AppLockService : AccessibilityService() {
         }
         handler.postDelayed({ closePip(pkg) }, 900)
         // Sessiz engel: hiçbir yazı çıkmaz (kimse D-FON'a yönlendirilmez)
+    }
+
+    // ---------------- süre bekçisi ----------------
+
+    private val WATCH_MS = 15_000L
+
+    /**
+     * Her 15 sn'de bir: sayaç durmuş kaldıysa yeniden başlatır, süre aşıldıysa kapatır, olayı kaçırılmış
+     * (önde ya da küçük ekranda sayılmadan açık duran) kilitli uygulamayı yakalar. Ekran kapalıyken iş yapmaz.
+     */
+    private val watchdog = object : Runnable {
+        override fun run() {
+            try { enforce() } catch (e: Exception) { Diag.log(this@AppLockService, "kilit", "Bekçi hatası: ${e.message}") }
+            handler.postDelayed(this, WATCH_MS)
+        }
+    }
+
+    private val enforceCheck = Runnable {
+        try { enforce() } catch (ignored: Exception) {}
+    }
+
+    private fun interactive() = try {
+        (getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive
+    } catch (e: Exception) { true }
+
+    private fun keyguardLocked() = try {
+        (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
+    } catch (e: Exception) { false }
+
+    private fun pipPackages(): List<String> = try {
+        windows.filter { it.isInPictureInPictureMode }.mapNotNull { it.root?.packageName?.toString() }
+    } catch (e: Exception) { emptyList() }
+
+    /** Kararsız an (geçiş animasyonu) yüzünden yanlış iş yapmamak için aynı durum 0,6 sn sürmeli. */
+    private var suspect: String? = null
+    private var suspectAt = 0L
+
+    private fun enforce() {
+        if (!interactive() || keyguardLocked()) return
+        val now = System.currentTimeMillis()
+        // 1) Oturum var ama sayaç durmuşsa başlat; süre aşılmış ama kapanmamışsa kapat
+        session?.let { s ->
+            if (sessionStart == 0L) resumeCount()
+            else {
+                val used = now - sessionStart
+                val daily = if (Guard.limit(this, s) > 0) Guard.remainingMs(this, s) - used else Long.MAX_VALUE
+                val once = if (Guard.sessionMin(this, s) > 0) Guard.sessionRemainingMs(this, s) - used else Long.MAX_VALUE
+                if (minOf(daily, once) <= 0) {
+                    handler.removeCallbacks(limitHit)
+                    onLimit()
+                    return
+                }
+            }
+        }
+        // 2) Önde ya da küçük ekranda, sayılmadan açık duran kilitli uygulama
+        val front = rootInActiveWindow?.packageName?.toString()
+        val pips = pipPackages()
+        val found = (listOfNotNull(front) + pips).firstOrNull { pkg ->
+            pkg != session && pkg != packageName && !ignored(pkg) && AppLock.isLocked(this, pkg) && !AppLock.hasPass(this, pkg)
+        }
+        if (found == null) { suspect = null; return }
+        if (suspect != found) {
+            suspect = found
+            suspectAt = now
+            handler.removeCallbacks(enforceCheck)
+            handler.postDelayed(enforceCheck, 700)
+            return
+        }
+        if (now - suspectAt < 600) {
+            handler.removeCallbacks(enforceCheck)
+            handler.postDelayed(enforceCheck, 650 - (now - suspectAt))
+            return
+        }
+        suspect = null
+        val inPip = found in pips && found != front
+        if (session == null && inGrace(found, suspectAt) && !Guard.needPin(this, found) &&
+            !(Guard.limit(this, found) > 0 && Guard.remainingMs(this, found) <= 0)
+        ) {
+            // Az önce çıkılmış sayılmıştı ama aslında açık (ör. küçük ekrana geçti): saymaya devam
+            session = found
+            opened[found] = now
+            resumeCount()
+            Diag.log(this, "kilit", "Oturum sürdürüldü: $found")
+        } else if (inPip) {
+            closePip(found)
+            Diag.log(this, "kilit", "Sayılmayan küçük ekran kapatıldı: $found")
+        } else {
+            block(found, lastReal)
+            Diag.log(this, "kilit", "Sayılmadan açık kalan uygulama kapatıldı: $found")
+        }
+    }
+
+    // ---------------- süre dolunca tamamen kapat ----------------
+
+    /** Son uygulamalar ekranını açıp uygulamanın kartını kapatır; bulamazsa dokunmadan ana ekrana döner. */
+    private fun removeFromRecents(pkg: String) {
+        // Bu arada çocuk başka bir uygulamaya geçtiyse (ör. ana ekranda değilse) karışma
+        val front = rootInActiveWindow?.packageName?.toString()
+        if (front != null && !isHome(front) && front != "com.android.systemui") {
+            killInBackground(pkg)
+            return
+        }
+        if (!performGlobalAction(GLOBAL_ACTION_RECENTS)) return
+        handler.postDelayed({ dismissCard(pkg, appName(pkg), 0) }, 1000)
+    }
+
+    private fun dismissCard(pkg: String, label: String, tries: Int) {
+        val root = rootInActiveWindow
+        val rp = root?.packageName?.toString()
+        if (root == null || rp == null || !(isHome(rp) || rp == "com.android.systemui")) {
+            if (tries < 2) handler.postDelayed({ dismissCard(pkg, label, tries + 1) }, 500)
+            return
+        }
+        val lower = label.lowercase(java.util.Locale("tr"))
+        val cands = ArrayList<AccessibilityNodeInfo>()
+        walk(root, 0) { n ->
+            val t = (n.contentDescription ?: n.text)?.toString()?.lowercase(java.util.Locale("tr")) ?: return@walk
+            if (t == lower || t.startsWith("$lower,") || t.startsWith("$lower ") || t.startsWith("$lower.")) cands.add(n)
+        }
+        if (cands.isEmpty()) {
+            Diag.log(this, "kilit", "Son uygulamalarda kart bulunamadı: $pkg")
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            return
+        }
+        // 1) Kartın kendi "Kapat" eylemi (Android'in son uygulamalar ekranında var)
+        val closeWords = listOf("kapat", "close", "kaldır", "dismiss", "remove")
+        var done = false
+        for (n in cands) {
+            var node: AccessibilityNodeInfo? = n
+            var depth = 0
+            while (node != null && depth < 4 && !done) {
+                val act = node.actionList.firstOrNull { a ->
+                    val l = a.label?.toString()?.lowercase(java.util.Locale("tr")) ?: ""
+                    closeWords.any { l.contains(it) } ||
+                        (depth <= 1 && a.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS.id)
+                }
+                if (act != null) done = node.performAction(act.id)
+                node = node.parent
+                depth++
+            }
+            if (done) break
+        }
+        // 2) Olmazsa kartı yukarı kaydır
+        if (!done) {
+            val r = Rect()
+            val big = cands.maxByOrNull { val b = Rect(); it.getBoundsInScreen(b); b.height() }!!
+            big.getBoundsInScreen(r)
+            val h = resources.displayMetrics.heightPixels.toFloat()
+            val x = r.exactCenterX()
+            // Küçük bir başlıksa kart onun altındadır
+            val y = if (r.height() > h * 0.25f) r.exactCenterY() else (r.bottom + h * 0.22f).coerceAtMost(h * 0.8f)
+            val path = Path().apply { moveTo(x, y); lineTo(x, h * 0.05f) }
+            dispatchGesture(GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 250)).build(), null, null)
+        }
+        Diag.log(this, "kilit", "Son uygulamalardan kaldırıldı: $pkg")
+        handler.postDelayed({ performGlobalAction(GLOBAL_ACTION_HOME) }, 800)
+    }
+
+    /** Arka plandaki işlemini durdurur (müzik/video arkada çalmaya devam etmesin). */
+    private fun killInBackground(pkg: String) {
+        try {
+            (getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager).killBackgroundProcesses(pkg)
+        } catch (ignored: Exception) {}
     }
 
     /** Çıkıldıktan sonra 10 sn içinde aynı uygulamaya dönüş payı (mağazalarda yok). */
